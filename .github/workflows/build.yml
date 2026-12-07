@@ -1,4 +1,4 @@
-# Monta o APK e publica a versão nova a cada envio
+# Monta o APK (com capas e notas do TMDB) e publica a versão nova a cada envio
 name: Montar Lume Player
 
 on:
