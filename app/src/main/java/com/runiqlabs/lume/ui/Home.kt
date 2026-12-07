@@ -1,0 +1,389 @@
+package com.runiqlabs.lume.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.runiqlabs.lume.data.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val TABS = listOf("Início", "Filmes", "Séries", "Canais")
+
+@Composable
+fun HomeScreen(lib: Lib, nav: Nav) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 18.dp)) {
+        TopBar(tab, onTab = { tab = it }, nav)
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.weight(1f)) {
+            when (tab) {
+                0 -> StartTab(lib, nav)
+                1 -> CatalogTab(lib, nav, series = false)
+                2 -> CatalogTab(lib, nav, series = true)
+                else -> ChannelsTab(lib, nav)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav) {
+    var clock by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val f = SimpleDateFormat("HH:mm", Locale.getDefault())
+        while (true) { clock = f.format(Date()); delay(15_000) }
+    }
+    val lib by Library.state.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LumeLogo(28.dp)
+        T("Lume", 20, weight = FontWeight.SemiBold)
+        Spacer(Modifier.width(18.dp))
+        TABS.forEachIndexed { i, label ->
+            Pill(label, onClick = { onTab(i) }, selected = tab == i, focusKey = "tab:$i")
+        }
+        Spacer(Modifier.weight(1f))
+        if (lib.refreshing) {
+            Spinner(14.dp); T("atualizando lista", 11, C.Dim)
+        }
+        Pill("Buscar", onClick = { nav.go(Route.Search) }, icon = { SearchIcon(it, 14.dp) }, focusKey = "top:search")
+        Pill("", onClick = { nav.go(Route.Settings) }, icon = { GearIcon(it, 16.dp) }, focusKey = "top:settings")
+        T(clock, 16, C.Muted, FontWeight.Medium)
+    }
+}
+
+// ---------------- Início ----------------
+@Composable
+private fun StartTab(lib: Lib, nav: Nav) {
+    val store by Store.data.collectAsState()
+    val cont = remember(store) { Store.continueList(store) }
+    val favs = store.favs
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item(key = "hero") { Hero(cont.firstOrNull(), lib.launches.firstOrNull(), nav) }
+        if (cont.isNotEmpty()) item(key = "cont") { Column {
+            ShelfTitle("Continue assistindo", "de onde você parou")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(cont, key = { it.group }) { p ->
+                    PosterCard(
+                        title = if (p.kind == "episode") (Library.series(p.seriesId ?: "")?.title ?: p.title) else p.title,
+                        image = p.poster,
+                        sub = if (p.kind == "episode") (if (p.finished) "Próximo episódio" else "T${p.season} · E${p.episode}") else fmtLeft(p.position, p.duration),
+                        progress = if (p.finished) null else p.fraction,
+                        focusKey = "cont:${p.group}",
+                        onClick = { scope.launch { resume(p, nav) } },
+                    )
+                }
+            }
+        }
+        if (lib.launches.isNotEmpty()) item(key = "launch") { Column {
+            ShelfTitle("Lançamentos", "filmes de ${Catalog.currentYear}")
+            MovieRow(lib.launches.take(40), nav, "home:launch")
+        }
+        if (favs.isNotEmpty()) item(key = "favs") { Column {
+            ShelfTitle("Meus favoritos", null)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(favs, key = { it.key }) { f ->
+                    PosterCard(f.title, f.poster, focusKey = "fav:${f.key}", onClick = {
+                        if (f.kind == "movie") Library.movie(f.id)?.let { nav.go(Route.MovieDetail(it)) }
+                        else Library.series(f.id)?.let { nav.go(Route.SeriesDetail(it)) }
+                    })
+                }
+            }
+        }
+        if (lib.newSeries.isNotEmpty()) item(key = "series") { Column {
+            ShelfTitle("Séries com episódios novos", null)
+            SeriesRow(lib.newSeries.take(40), nav, "home:series")
+        }
+        if (lib.movies.isNotEmpty()) item(key = "added") { Column {
+            ShelfTitle("Adicionados recentemente", null)
+            MovieRow(lib.movies.take(40), nav, "home:added")
+        }
+    }}}}}}
+}
+
+/** Continua de onde parou: filme ou episódio direto no player. */
+suspend fun resume(p: Progress, nav: Nav) {
+    val x = Session.x ?: return
+    if (p.kind == "movie") {
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", p.streamId, p.ext, p.title, poster = p.poster, startAt = p.position)))))
+        return
+    }
+    val sid = p.seriesId ?: return
+    if (!p.finished) {
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("episode", p.streamId, p.ext, p.title, p.subtitle, p.poster, sid, p.season, p.episode, p.position)))))
+        return
+    }
+    val next = Library.nextEpisode(x, sid, p.season, p.episode)
+    val show = Library.series(sid)
+    if (next != null) {
+        val name = show?.title ?: p.title
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("episode", next.id, next.ext, name, "T${next.season} · E${next.number} · ${next.title}", p.poster, sid, next.season, next.number)))))
+    } else if (show != null) nav.go(Route.SeriesDetail(show))
+}
+
+@Composable
+private fun ShelfTitle(title: String, sub: String?) {
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        T(title, 18, weight = FontWeight.SemiBold)
+        if (sub != null) T(sub, 12, C.Dim)
+    }
+}
+
+@Composable
+fun MovieCard(m: Movie, nav: Nav, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp, onFocused: (() -> Unit)? = null) {
+    val img = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon)
+    PosterCard(m.title, img, m.lang, m.year?.toString(), width, focusKey = "$keyPrefix:${m.id}", onFocused = onFocused) {
+        nav.go(Route.MovieDetail(m))
+    }
+}
+
+@Composable
+fun SeriesCard(s: Series, nav: Nav, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp) {
+    val img = rememberPoster("tv", s.tmdbId, s.title, s.year, s.cover)
+    PosterCard(s.title, img, s.lang, s.year?.toString(), width, focusKey = "$keyPrefix:${s.id}") {
+        nav.go(Route.SeriesDetail(s))
+    }
+}
+
+@Composable
+private fun MovieRow(list: List<Movie>, nav: Nav, keyPrefix: String) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(list, key = { it.id }) { MovieCard(it, nav, keyPrefix) }
+    }
+}
+
+@Composable
+private fun SeriesRow(list: List<Series>, nav: Nav, keyPrefix: String) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(list, key = { it.id }) { SeriesCard(it, nav, keyPrefix) }
+    }
+}
+
+@Composable
+private fun Hero(p: Progress?, fallback: Movie?, nav: Nav) {
+    val scope = rememberCoroutineScope()
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (FocusMemory.pending == null) { delay(120); runCatching { first.requestFocus() } }
+    }
+    val title: String
+    val meta: String
+    var backdrop by remember { mutableStateOf<String?>(null) }
+    if (p != null) {
+        val show = p.seriesId?.let { Library.series(it) }
+        title = show?.title ?: p.title
+        meta = if (p.kind == "episode") "T${p.season} · E${p.episode}" else ""
+        LaunchedEffect(p.group) {
+            backdrop = if (show != null) Tmdb.info("tv", show.tmdbId, show.title, show.year)?.backdrop
+            else Library.movie(p.streamId)?.let { Tmdb.info("movie", it.tmdbId, it.title, it.year)?.backdrop }
+        }
+    } else if (fallback != null) {
+        title = fallback.title
+        meta = listOfNotNull(fallback.year?.toString(), fallback.lang?.name).joinToString(" · ")
+        LaunchedEffect(fallback.id) { backdrop = Tmdb.info("movie", fallback.tmdbId, fallback.title, fallback.year)?.backdrop }
+    } else return
+
+    val shape = RoundedCornerShape(20.dp)
+    Row(Modifier.fillMaxWidth().height(190.dp).clip(shape).background(C.Surface).border(1.dp, C.Border, shape)) {
+        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.Center) {
+            T(if (p != null) "CONTINUE ASSISTINDO" else "LANÇAMENTO", 11, C.Amber, FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            T(title, 28, weight = FontWeight.SemiBold, maxLines = 2)
+            if (meta.isNotBlank()) T(meta, 13, C.Muted)
+            if (p != null && !p.finished && p.duration > 0) {
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.width(280.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
+                    Box(Modifier.fillMaxWidth(p.fraction).height(5.dp).background(C.Amber))
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (p != null) {
+                    val label = when {
+                        p.kind == "episode" && p.finished -> "Próximo episódio"
+                        p.duration > 0 -> "Continuar · ${fmtLeft(p.position, p.duration)}"
+                        else -> "Continuar"
+                    }
+                    Pill(label, onClick = { scope.launch { resume(p, nav) } }, primary = true, focusRequester = first, icon = { PlayIcon(it) })
+                    Pill("Detalhes", onClick = {
+                        val s = p.seriesId?.let { Library.series(it) }
+                        if (s != null) nav.go(Route.SeriesDetail(s)) else Library.movie(p.streamId)?.let { nav.go(Route.MovieDetail(it)) }
+                    })
+                } else if (fallback != null) {
+                    Pill("Ver filme", onClick = { nav.go(Route.MovieDetail(fallback)) }, primary = true, focusRequester = first, icon = { PlayIcon(it) })
+                }
+            }
+        }
+        Box(Modifier.width(420.dp).fillMaxHeight()) {
+            if (backdrop != null) Poster(backdrop, "", Modifier.fillMaxSize(), 840, 380)
+            else if (p?.poster != null) Poster(p.poster, "", Modifier.fillMaxSize(), 840, 380)
+        }
+    }
+}
+
+// ---------------- Filmes e Séries ----------------
+private data class Section(val id: String, val label: String, val count: Int)
+
+@Composable
+private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
+    val store by Store.data.collectAsState()
+    val cy = Catalog.currentYear
+    val sections = remember(lib, series, store.favs.size) {
+        buildList {
+            if (series) {
+                add(Section("new", "Novidades", lib.series.size.coerceAtMost(300)))
+                add(Section("y$cy", "Séries de $cy", lib.seriesByYear[cy]?.size ?: 0))
+                add(Section("y${cy - 1}", "Séries de ${cy - 1}", lib.seriesByYear[cy - 1]?.size ?: 0))
+                add(Section("fav", "Favoritas", store.favs.count { it.kind == "series" }))
+                add(Section("all", "Todas", lib.series.size))
+                lib.seriesCats.forEach { add(Section("c:${it.id}", it.label, it.count)) }
+            } else {
+                add(Section("launch", "Lançamentos", lib.launches.size))
+                add(Section("y$cy", "Filmes de $cy", lib.moviesByYear[cy]?.size ?: 0))
+                add(Section("y${cy - 1}", "Filmes de ${cy - 1}", lib.moviesByYear[cy - 1]?.size ?: 0))
+                add(Section("fav", "Favoritos", store.favs.count { it.kind == "movie" }))
+                add(Section("all", "Todos", lib.movies.size))
+                lib.movieCats.forEach { add(Section("c:${it.id}", it.label, it.count)) }
+            }
+        }
+    }
+    var selected by rememberSaveable(series) { mutableStateOf(sections.first().id) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    var az by rememberSaveable(series) { mutableStateOf(false) }
+    LaunchedEffect(pending) {
+        val p = pending ?: return@LaunchedEffect
+        delay(300)
+        selected = p
+    }
+
+    Row(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.width(210.dp).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(sections, key = { it.id }) { s ->
+                SideItem(s.label, s.count, s.id == selected, onFocused = { pending = s.id }, onClick = { selected = s.id })
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            val sec = sections.firstOrNull { it.id == selected } ?: sections.first()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                T(sec.label, 20, weight = FontWeight.SemiBold)
+                T("${sec.count}", 13, C.Dim)
+                Spacer(Modifier.weight(1f))
+                Pill("Mais novos", onClick = { az = false }, selected = !az)
+                Pill("A-Z", onClick = { az = true }, selected = az)
+            }
+            Spacer(Modifier.height(8.dp))
+            key(selected, az) {
+                val gridState = rememberLazyGridState()
+                if (series) {
+                    val list = remember(lib, selected, az, store.favs) {
+                        val base = when {
+                            selected == "new" -> lib.newSeries.take(300)
+                            selected == "all" -> lib.series
+                            selected == "fav" -> store.favs.filter { it.kind == "series" }.mapNotNull { f -> lib.series.firstOrNull { it.id == f.id } }
+                            selected.startsWith("y") -> lib.seriesByYear[selected.drop(1).toIntOrNull()].orEmpty()
+                            else -> lib.seriesByCat[selected.removePrefix("c:")].orEmpty()
+                        }
+                        if (az) base.sortedBy { it.sortKey } else base
+                    }
+                    if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar numa série para ela aparecer aqui." else "Nada por aqui.")
+                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {
+                        items(list, key = { it.id }) { SeriesCard(it, nav, "grid:s:$selected", null) }
+                    }
+                } else {
+                    val list = remember(lib, selected, az, store.favs) {
+                        val base = when {
+                            selected == "launch" -> lib.launches
+                            selected == "all" -> lib.movies
+                            selected == "fav" -> store.favs.filter { it.kind == "movie" }.mapNotNull { f -> lib.movies.firstOrNull { it.id == f.id } }
+                            selected.startsWith("y") -> lib.moviesByYear[selected.drop(1).toIntOrNull()].orEmpty()
+                            else -> lib.moviesByCat[selected.removePrefix("c:")].orEmpty()
+                        }
+                        if (az) base.sortedBy { it.sortKey } else base
+                    }
+                    if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar num filme para ele aparecer aqui." else "Nada por aqui.")
+                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {
+                        items(list, key = { it.id }) { MovieCard(it, nav, "grid:m:$selected", null) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyNote(text: String) {
+    T(text, 14, C.Dim, maxLines = 2, modifier = Modifier.padding(top = 24.dp))
+}
+
+// ---------------- Canais ----------------
+@Composable
+private fun ChannelsTab(lib: Lib, nav: Nav) {
+    val sections = remember(lib) {
+        listOf(Section("all", "Todos", lib.channels.size)) + lib.liveCats.map { Section("c:${it.id}", it.label, it.count) }
+    }
+    var selected by rememberSaveable { mutableStateOf("all") }
+    var pending by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pending) {
+        val p = pending ?: return@LaunchedEffect
+        delay(300); selected = p
+    }
+    val list = remember(lib, selected) {
+        if (selected == "all") lib.channels else lib.channelsByCat[selected.removePrefix("c:")].orEmpty()
+    }
+    Row(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.width(210.dp).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            items(sections, key = { it.id }) { s ->
+                SideItem(s.label, s.count, s.id == selected, onFocused = { pending = s.id }, onClick = { selected = s.id })
+            }
+        }
+        Spacer(Modifier.width(16.dp))
+        key(selected) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 32.dp)) {
+                items(list.size, key = { list[it].id }) { i ->
+                    val ch = list[i]
+                    TvBox(onClick = {
+                        val items = list.map { PlayItem("live", it.id, "", it.name, poster = it.logo, num = it.num) }
+                        nav.go(Route.Play(PlayRequest(items, i)))
+                    }, Modifier.fillMaxWidth().padding(vertical = 2.dp), focusKey = "ch:$selected:${ch.id}") { f ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (f) C.Amber else C.Surface).padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            T(if (ch.num > 0) ch.num.toString() else "", 13, if (f) C.Bg else C.Dim, modifier = Modifier.width(40.dp))
+                            Box(Modifier.size(width = 56.dp, height = 32.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF0E1320))) {
+                                if (ch.logo != null) Poster(ch.logo, "", Modifier.fillMaxSize().padding(2.dp), 112, 64, crop = false)
+                            }
+                            T(ch.name, 15, if (f) C.Bg else C.Text, if (f) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,173 @@
+package com.runiqlabs.lume.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.text.Normalizer
+import java.util.Calendar
+import java.util.concurrent.TimeUnit
+
+object Http {
+    const val UA = "LumePlayer/1.0 (Android TV)"
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    fun request(url: String): Request = Request.Builder().url(url).header("User-Agent", UA).build()
+}
+
+val LumeJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+    explicitNulls = false
+}
+
+object Prefs {
+    private lateinit var sp: SharedPreferences
+    fun init(ctx: Context) {
+        sp = ctx.getSharedPreferences("lume", Context.MODE_PRIVATE)
+    }
+
+    private fun str(k: String) = sp.getString(k, "") ?: ""
+    private fun put(k: String, v: String) = sp.edit().putString(k, v).apply()
+
+    var server: String get() = str("server"); set(v) = put("server", v)
+    var user: String get() = str("user"); set(v) = put("user", v)
+    var pass: String get() = str("pass"); set(v) = put("pass", v)
+    var tmdbKey: String get() = str("tmdb"); set(v) = put("tmdb", v)
+    var liveTs: Boolean
+        get() = sp.getBoolean("liveTs", false)
+        set(v) = sp.edit().putBoolean("liveTs", v).apply()
+
+    val loggedIn get() = server.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
+
+    fun logout() {
+        sp.edit().remove("server").remove("user").remove("pass").apply()
+    }
+}
+
+object Session {
+    var x: Xtream? = null
+    fun open(): Xtream = Xtream(Prefs.server, Prefs.user, Prefs.pass).also { x = it }
+}
+
+// ---------- Ajudantes de JSON (os painéis Xtream misturam número e texto) ----------
+fun JsonElement?.obj(): JsonObject? = this as? JsonObject
+fun JsonElement?.arr(): JsonArray? = this as? JsonArray
+fun JsonObject.s(k: String): String? = (this[k] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+fun JsonObject.i(k: String): Int? = s(k)?.toDoubleOrNull()?.toInt()
+
+// ---------- Modelos ----------
+enum class Lang { DUB, LEG }
+
+data class Category(val id: String, val name: String)
+
+data class Movie(
+    val id: String,
+    val title: String,
+    val year: Int?,
+    val icon: String?,
+    val added: Long,
+    val ext: String,
+    val categoryId: String?,
+    val tmdbId: String?,
+    val lang: Lang?,
+    val sortKey: String,
+) {
+    val key get() = "m:$id"
+}
+
+data class Series(
+    val id: String,
+    val title: String,
+    val year: Int?,
+    val cover: String?,
+    val updated: Long,
+    val categoryId: String?,
+    val tmdbId: String?,
+    val lang: Lang?,
+    val plot: String?,
+    val sortKey: String,
+) {
+    val key get() = "s:$id"
+}
+
+data class Channel(
+    val id: String,
+    val name: String,
+    val logo: String?,
+    val num: Int,
+    val categoryId: String?,
+    val sortKey: String,
+)
+
+data class Episode(
+    val id: String,
+    val title: String,
+    val season: Int,
+    val number: Int,
+    val ext: String,
+    val image: String?,
+    val plot: String?,
+    val durationSecs: Int?,
+)
+
+// ---------- Regras de organização (ano, dublado/legendado, título limpo) ----------
+object Catalog {
+    val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR)
+
+    private val yearInParens = Regex("""[(\[]\s*((?:19|20)\d{2})\s*[)\]]""")
+    private val yearAtEnd = Regex("""(?:^|[\s\-–|])((?:19|20)\d{2})\s*$""")
+    private val legRx = Regex("""\[L]|\(L\)|\bLEG\b|LEGENDAD""")
+    private val dubRx = Regex("""\[D]|\(D\)|\bDUB\b|DUBLAD|\bDUAL\b|NACIONAL""")
+    private val junk = Regex(
+        """\[[^\]]*]|\((?:19|20)\d{2}\)|\((?:L|D|LEG|DUB)\)|\b(?:LEGENDADO|DUBLADO|LEG|DUB|DUAL|4K|UHD|FHD|HD|SD|H265|HEVC)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val catPrefix = Regex("""^\s*(?:filmes?|movies?|vod|s[eé]ries?|canais|tv|live)\s*[|:\-–]+\s*""", RegexOption.IGNORE_CASE)
+    private val marks = Regex("""\p{Mn}+""")
+
+    fun year(name: String, vararg fields: String?): Int? {
+        for (f in fields) {
+            val y = f?.trim()?.take(4)?.toIntOrNull()
+            if (y != null && y in 1900..(currentYear + 1)) return y
+        }
+        yearInParens.findAll(name).lastOrNull()?.let { return it.groupValues[1].toInt() }
+        yearAtEnd.find(name)?.let { return it.groupValues[1].toInt() }
+        return null
+    }
+
+    fun lang(name: String, catName: String?): Lang? {
+        val up = name.uppercase()
+        val cat = catName?.uppercase() ?: ""
+        return when {
+            legRx.containsMatchIn(up) || cat.contains("LEGENDAD") -> Lang.LEG
+            dubRx.containsMatchIn(up) || cat.contains("DUBLAD") -> Lang.DUB
+            else -> null
+        }
+    }
+
+    fun cleanTitle(name: String): String {
+        var t = junk.replace(name, " ")
+        t = yearAtEnd.replace(t, " ")
+        t = t.replace(Regex("""\s{2,}"""), " ").trim().trim('-', '|', '–', ':', ' ')
+        return t.ifBlank { name.trim() }
+    }
+
+    fun cleanCategory(name: String): String = catPrefix.replace(name, "").trim().ifBlank { name.trim() }
+
+    fun norm(s: String): String =
+        marks.replace(Normalizer.normalize(s, Normalizer.Form.NFD), "").lowercase().trim()
+}

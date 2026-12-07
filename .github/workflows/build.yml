@@ -1,0 +1,59 @@
+name: Montar Lume Player
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Montar APK
+        env:
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          LUME_KEY_PASS: ${{ secrets.LUME_KEY_PASS }}
+          LUME_KEYSTORE: ${{ secrets.LUME_KEYSTORE }}
+        run: |
+          set -o pipefail
+          if [ -z "$LUME_KEYSTORE" ]; then echo "Falta o segredo LUME_KEYSTORE" | tee build.log; exit 1; fi
+          echo "$LUME_KEYSTORE" | base64 -d > app/lume.keystore
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Publicar versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="1.0.${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk Lume-Player.apk
+          git log -1 --pretty=%B | grep -v -E '^(Co-Authored-By|Claude-Session):' > notes.txt
+          gh release create "v$V" Lume-Player.apk --title "Lume Player v$V" --notes-file notes.txt --latest
+
+      - name: Guardar log de erro
+        if: failure()
+        run: |
+          grep -E "^e: |error:|What went wrong|FAILURE|Could not" -A4 build.log > /tmp/errors.txt || true
+          tail -c 60000 build.log > /tmp/log.txt || true
+          git config user.name "lume-bot"
+          git config user.email "lume-bot@users.noreply.github.com"
+          git checkout --orphan build-logs
+          git rm -rfq . || true
+          cp /tmp/errors.txt errors.txt; cp /tmp/log.txt log.txt
+          git add errors.txt log.txt
+          git commit -m "log ${{ github.run_number }}"
+          git push -f origin build-logs
