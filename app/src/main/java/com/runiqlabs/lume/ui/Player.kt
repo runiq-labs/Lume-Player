@@ -112,7 +112,8 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
     var skipped by remember { mutableStateOf(false) }
     var bufferingSince by remember { mutableLongStateOf(0L) }
     var bufferHint by remember { mutableStateOf<String?>(null) }
-    var resumeAt by remember { mutableLongStateOf(0L) }   // último ponto bom (ou destino do avanço)
+    var resumeAt by remember { mutableLongStateOf(0L) }
+    var stuck by remember { mutableStateOf(false) }   // não conseguiu retomar do ponto: oferece opções   // último ponto bom (ou destino do avanço)
     var tracksTick by remember { mutableIntStateOf(0) }
     var subSize by remember { mutableIntStateOf(Prefs.subSize) }
     var subBg by remember { mutableStateOf(Prefs.subBg) }
@@ -167,7 +168,10 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { retries = 0; status = null }
+                if (state == Player.STATE_READY) {
+                    retries = 0; status = null
+                    if (stuck) stuck = false
+                }
                 if (state == Player.STATE_ENDED) {
                     saveProgress()
                     val cur = items[index]
@@ -203,7 +207,8 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                     status = "Reconectando o canal…"
                     scope.launch { delay(minOf(1000L * retries, 6000L)); load(0) }
                 } else {
-                    if (retries > 5) { status = "Não consegui carregar. Verifique a internet e tente de novo."; return }
+                    // depois de 2 tentativas, não fica preso reconectando: pergunta o que fazer
+                    if (retries >= 3) { stuck = true; status = null; buffering = false; return }
                     status = "Reconectando…"
                     // volta exatamente onde você estava (ou para onde quis avançar), nunca para o começo
                     val at = maxOf(player.currentPosition, resumeAt)
@@ -301,9 +306,10 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         countdown--
     }
 
-    LaunchedEffect(Unit) { delay(50); runCatching { focus.requestFocus() } }
+    LaunchedEffect(stuck) { if (!stuck) { delay(50); runCatching { focus.requestFocus() } } }
     BackHandler {
-        if (panel) { panel = false; runCatching { focus.requestFocus() } }
+        if (stuck) onExit()
+        else if (panel) { panel = false; runCatching { focus.requestFocus() } }
         else if (recsOpen) { recsOpen = false; runCatching { focus.requestFocus() } }
         else if (nextUp != null) { nextUp = null; onExit() }
         else if (pendingSeek != null) pendingSeek = null
@@ -328,7 +334,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
             .background(Color.Black)
             .focusRequester(focus)
             .onPreviewKeyEvent { e ->
-                if (panel || recsOpen) return@onPreviewKeyEvent false
+                if (panel || recsOpen || stuck) return@onPreviewKeyEvent false
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val repeat = e.nativeKeyEvent.repeatCount
                 val step = when {
@@ -384,6 +390,27 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                     Box(Modifier.clip(RoundedCornerShape(10.dp)).background(C.Scrim).padding(horizontal = 14.dp, vertical = 8.dp)) {
                         T(it, 13, C.Text, maxLines = 2)
                     }
+                }
+            }
+        }
+
+        if (stuck) {
+            val fr = remember { FocusRequester() }
+            LaunchedEffect(Unit) { delay(80); runCatching { fr.requestFocus() } }
+            Column(
+                Modifier.align(Alignment.Center).width(440.dp).clip(RoundedCornerShape(16.dp)).background(C.Surface).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                T("Não consegui continuar deste ponto", 18, weight = FontWeight.SemiBold)
+                T(
+                    if (resumeAt > 0) "O servidor da lista não está entregando o vídeo a partir de ${fmtTime(resumeAt)}. Isso costuma ser do servidor, não do app."
+                    else "O servidor da lista não está entregando este vídeo agora.",
+                    13, C.Muted, maxLines = 3,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("Tentar de novo", onClick = { stuck = false; retries = 0; load(resumeAt) }, primary = true, focusRequester = fr)
+                    if (resumeAt > 0) Pill("Assistir do início", onClick = { stuck = false; retries = 0; resumeAt = 0; load(0) })
+                    Pill("Voltar", onClick = onExit)
                 }
             }
         }

@@ -140,7 +140,9 @@ private fun StartTab(lib: Lib, nav: Nav) {
             ShelfTitle("Continue assistindo", "de onde você parou")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(cont, key = { it.group }) { p ->
+                    val cardFr = remember { FocusRequester() }
                     PosterCard(
+                        focusRequester = cardFr,
                         title = if (p.kind == "episode") (Library.series(p.seriesId ?: "")?.title ?: p.title) else p.title,
                         image = p.poster,
                         sub = if (p.kind == "episode") (if (p.finished) "Próximo episódio" else "T${p.season} · E${p.episode}") else fmtLeft(p.position, p.duration),
@@ -162,7 +164,17 @@ private fun StartTab(lib: Lib, nav: Nav) {
                                 }
                             }, fr)
                         },
-                        onClick = { scope.launch { resume(p, nav) } },
+                        onClick = {
+                            if (!p.finished && p.position > 30_000) {
+                                // escolha: continuar de onde parou ou recomeçar
+                                val show = p.seriesId?.let { Library.series(it) }
+                                ItemMenu.open(show?.title ?: p.title, buildList {
+                                    add(MenuOption("▶  Continuar de ${fmtTime(p.position)}") { scope.launch { resume(p, nav) } })
+                                    add(MenuOption(if (p.kind == "episode") "↺  Começar o episódio do início" else "↺  Começar do início") { scope.launch { resume(p, nav, fromStart = true) } })
+                                    if (show != null) add(MenuOption("Ver episódios") { nav.go(Route.SeriesDetail(show)) })
+                                }, cardFr, waitRelease = false)
+                            } else scope.launch { resume(p, nav) }
+                        },
                     )
                 }
             }
@@ -200,15 +212,16 @@ private fun StartTab(lib: Lib, nav: Nav) {
 }
 
 /** Continua de onde parou: filme ou episódio direto no player. */
-suspend fun resume(p: Progress, nav: Nav) {
+suspend fun resume(p: Progress, nav: Nav, fromStart: Boolean = false) {
     val x = Session.x ?: return
+    val at = if (fromStart) 0L else p.position
     if (p.kind == "movie") {
-        nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", p.streamId, p.ext, p.title, poster = p.poster, startAt = p.position)))))
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", p.streamId, p.ext, p.title, poster = p.poster, startAt = at)))))
         return
     }
     val sid = p.seriesId ?: return
     if (!p.finished) {
-        nav.go(Route.Play(PlayRequest(listOf(PlayItem("episode", p.streamId, p.ext, p.title, p.subtitle, p.poster, sid, p.season, p.episode, p.position)))))
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("episode", p.streamId, p.ext, p.title, p.subtitle, p.poster, sid, p.season, p.episode, at)))))
         return
     }
     val next = Library.nextEpisode(x, sid, p.season, p.episode)

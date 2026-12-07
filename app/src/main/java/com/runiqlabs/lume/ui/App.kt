@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -105,6 +106,7 @@ fun LumeApp() {
 
     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides TvScroll) {
     Box(Modifier.fillMaxSize().background(C.Bg)) {
+        LumeBackdrop()
         when {
             !loggedIn -> LoginScreen(onDone = { loggedIn = true })
             !lib.ready -> LoadingScreen(
@@ -144,6 +146,27 @@ fun LumeApp() {
     }
 }
 
+/** Fundo discreto: um brilho âmbar bem suave e o logo do Lume grande, quase transparente. */
+@Composable
+private fun LumeBackdrop() {
+    Box(Modifier.fillMaxSize()) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                    listOf(C.Amber.copy(alpha = 0.07f), androidx.compose.ui.graphics.Color.Transparent),
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.92f, size.height * 0.95f),
+                    radius = size.height * 0.9f,
+                ),
+                radius = size.height * 0.9f,
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.92f, size.height * 0.95f),
+            )
+        }
+        Box(Modifier.align(Alignment.BottomEnd).offset(x = 90.dp, y = 110.dp).graphicsLayer { alpha = 0.045f }) {
+            LumeLogo(560.dp, C.Amber, C.AmberLight)
+        }
+    }
+}
+
 /** Rolagem de TV: só mexe a tela quando o item sai da área visível, deixando uma folga nas bordas. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val TvScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
@@ -178,7 +201,7 @@ fun ItemMenuOverlay() {
     if (req == null) return
     val first = remember(req) { FocusRequester() }
     // O OK que abriu o menu ainda está apertado: só vale o próximo OK depois de soltar
-    var released by remember(req) { mutableStateOf(false) }
+    var released by remember(req) { mutableStateOf(!req.waitRelease) }
     val openedAt = remember(req) { System.currentTimeMillis() }
     LaunchedEffect(req) { delay(60); runCatching { first.requestFocus() } }
     BackHandler { ItemMenu.close() }
@@ -202,7 +225,7 @@ fun ItemMenuOverlay() {
             Spacer(Modifier.height(4.dp))
             req.options.forEachIndexed { i, opt ->
                 TvBox(onClick = {
-                    if (released && System.currentTimeMillis() - openedAt > 350) { ItemMenu.close(); opt.action() }
+                    if (released && (!req.waitRelease || System.currentTimeMillis() - openedAt > 350)) { ItemMenu.close(); opt.action() }
                 }, Modifier.fillMaxWidth(), if (i == 0) first else null) { f ->
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))

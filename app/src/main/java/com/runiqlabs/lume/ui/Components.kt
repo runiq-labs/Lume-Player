@@ -139,14 +139,15 @@ fun TvBox(
 
 // ---------- Menu de "segurar OK" ----------
 data class MenuOption(val label: String, val action: () -> Unit)
-data class MenuReq(val title: String, val options: List<MenuOption>, val restore: FocusRequester?)
+data class MenuReq(val title: String, val options: List<MenuOption>, val restore: FocusRequester?, val waitRelease: Boolean = true)
 
 object ItemMenu {
     var current by mutableStateOf<MenuReq?>(null)
     var restore: FocusRequester? = null
-    fun open(title: String, options: List<MenuOption>, restore: FocusRequester?) {
+    /** waitRelease = true quando o menu abre segurando o OK (espera soltar antes de aceitar). */
+    fun open(title: String, options: List<MenuOption>, restore: FocusRequester?, waitRelease: Boolean = true) {
         this.restore = restore
-        current = MenuReq(title, options, restore)
+        current = MenuReq(title, options, restore, waitRelease)
     }
     fun close() { current = null }
 }

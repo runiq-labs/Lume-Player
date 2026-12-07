@@ -162,6 +162,7 @@ fun SeriesDetailScreen(s: Series, focusEpisode: String?, nav: Nav) {
                             val (ep, pos) = target
                             val label = if (last == null) "Assistir T${ep.season}E${ep.number}" else if (pos > 0) "Continuar T${ep.season}E${ep.number}" else "Próximo: T${ep.season}E${ep.number}"
                             Pill(label, onClick = { playEp(ep, pos) }, primary = true, focusRequester = first, focusKey = "sd:play", icon = { PlayIcon(it) })
+                            if (pos > 0) Pill("Episódio do início", onClick = { playEp(ep, 0) }, focusKey = "sd:start")
                         }
                         Pill(if (isFav) "★ Favorita" else "☆ Favoritar", onClick = {
                             Store.toggleFav(Fav(s.key, "series", s.id, s.title, poster))
