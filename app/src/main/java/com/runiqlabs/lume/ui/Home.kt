@@ -97,11 +97,11 @@ private fun StartTab(lib: Lib, nav: Nav) {
                     )
                 }
             }
-        }
+        } }
         if (lib.launches.isNotEmpty()) item(key = "launch") { Column {
             ShelfTitle("Lançamentos", "filmes de ${Catalog.currentYear}")
             MovieRow(lib.launches.take(40), nav, "home:launch")
-        }
+        } }
         if (favs.isNotEmpty()) item(key = "favs") { Column {
             ShelfTitle("Meus favoritos", null)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -112,16 +112,16 @@ private fun StartTab(lib: Lib, nav: Nav) {
                     })
                 }
             }
-        }
+        } }
         if (lib.newSeries.isNotEmpty()) item(key = "series") { Column {
             ShelfTitle("Séries com episódios novos", null)
             SeriesRow(lib.newSeries.take(40), nav, "home:series")
-        }
+        } }
         if (lib.movies.isNotEmpty()) item(key = "added") { Column {
             ShelfTitle("Adicionados recentemente", null)
             MovieRow(lib.movies.take(40), nav, "home:added")
-        }
-    }}}}}}
+        } }
+    }
 }
 
 /** Continua de onde parou: filme ou episódio direto no player. */
