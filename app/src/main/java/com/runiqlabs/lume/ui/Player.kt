@@ -462,8 +462,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
 private fun BoxScope.Overlay(item: PlayItem, live: Boolean, position: Long, duration: Long, pending: Long?, playing: Boolean, zapInfo: String?) {
     var clock by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        val f = SimpleDateFormat("HH:mm", Locale.getDefault())
-        while (true) { clock = f.format(Date()); delay(15_000) }
+        while (true) { clock = Clock.hhmm(); delay(10_000) }
     }
     // topo
     Row(

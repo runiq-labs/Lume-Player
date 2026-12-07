@@ -88,8 +88,7 @@ fun HomeScreen(lib: Lib, nav: Nav) {
 private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav, tabFr: List<FocusRequester>) {
     var clock by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        val f = SimpleDateFormat("HH:mm", Locale.getDefault())
-        while (true) { clock = f.format(Date()); delay(15_000) }
+        while (true) { clock = Clock.hhmm(); delay(10_000) }
     }
     val lib by Library.state.collectAsState()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -99,6 +99,7 @@ fun LumeApp() {
         stack.clear(); stack.add(Route.Home)
         slot = n
     }
+    LaunchedEffect(Unit) { Clock.sync() }
     LaunchedEffect(Unit) {
         delay(5000)
         update = Updater.check()
