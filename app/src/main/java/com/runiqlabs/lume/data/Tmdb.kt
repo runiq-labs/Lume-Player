@@ -42,16 +42,16 @@ object Tmdb {
 
     fun img(path: String, size: String = "w342") = "https://image.tmdb.org/t/p/$size$path"
 
-    private fun cacheKey(kind: String, tmdbId: String?, title: String, year: Int?) =
-        if (tmdbId != null) "$kind:$tmdbId" else "$kind:${Catalog.norm(title)}:${year ?: ""}"
+    private fun cacheKey(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null) =
+        if (tmdbId != null) "$kind:$tmdbId" else "$kind:${norm ?: Catalog.norm(title)}:${year ?: ""}"
 
     /** null = ainda não sei; "" = não tem; senão a URL da capa. */
-    fun cached(kind: String, tmdbId: String?, title: String, year: Int?): String? =
-        cache[cacheKey(kind, tmdbId, title, year)]?.let { if (it.isEmpty()) "" else img(it) }
+    fun cached(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null): String? =
+        cache[cacheKey(kind, tmdbId, title, year, norm)]?.let { if (it.isEmpty()) "" else img(it) }
 
-    suspend fun poster(kind: String, tmdbId: String?, title: String, year: Int?): String? {
+    suspend fun poster(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null): String? {
         if (!enabled) return null
-        val k = cacheKey(kind, tmdbId, title, year)
+        val k = cacheKey(kind, tmdbId, title, year, norm)
         cache[k]?.let { return if (it.isEmpty()) null else img(it) }
         return sem.withPermit {
             cache[k]?.let { return@withPermit if (it.isEmpty()) null else img(it) }

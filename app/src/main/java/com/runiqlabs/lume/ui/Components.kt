@@ -183,6 +183,17 @@ fun LangBadge(lang: Lang, modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
+fun RatingBadge(rating: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier.clip(RoundedCornerShape(5.dp)).background(Color(0xD90B0F17)).padding(horizontal = 5.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        T("★", 10, C.Amber, FontWeight.Bold)
+        T(" $rating", 10, C.Text, FontWeight.SemiBold)
+    }
+}
+
 /** Pílula de botão (menus, abas, ações). */
 @Composable
 fun Pill(
@@ -257,13 +268,13 @@ fun GearIcon(color: Color, size: Dp = 16.dp) {
 
 /** Busca a capa bonita do TMDB; enquanto isso mostra a da lista. */
 @Composable
-fun rememberPoster(kind: String, tmdbId: String?, title: String, year: Int?, fallback: String?): String? {
+fun rememberPoster(kind: String, tmdbId: String?, title: String, year: Int?, fallback: String?, norm: String? = null): String? {
     if (!Tmdb.enabled) return fallback
-    val cached = Tmdb.cached(kind, tmdbId, title, year)
+    val cached = Tmdb.cached(kind, tmdbId, title, year, norm)
     if (cached != null) return cached.ifEmpty { fallback }
-    val state = produceState<String?>(initialValue = null, kind, tmdbId, title) {
-        delay(120) // não busca enquanto você só está passando rápido
-        value = Tmdb.poster(kind, tmdbId, title, year) ?: fallback
+    val state = produceState<String?>(initialValue = fallback, kind, tmdbId, title) {
+        delay(250) // não busca enquanto você só está passando rápido
+        Tmdb.poster(kind, tmdbId, title, year, norm)?.let { value = it }
     }
     return state.value
 }
@@ -296,6 +307,7 @@ fun PosterCard(
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null,
     onLongClick: ((FocusRequester) -> Unit)? = null,
+    rating: String? = null,
     onClick: () -> Unit,
 ) {
     TvBox(onClick, (if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).padding(4.dp), focusRequester, focusKey, onFocused, onLongClick) { f ->
@@ -311,6 +323,7 @@ fun PosterCard(
             ) {
                 Poster(image, title, Modifier.fillMaxSize())
                 if (lang != null) LangBadge(lang, Modifier.align(Alignment.TopStart).padding(6.dp))
+                if (rating != null) RatingBadge(rating, Modifier.align(Alignment.TopEnd).padding(6.dp))
                 if (progress != null && progress > 0f) {
                     Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x99000000))) {
                         Box(Modifier.fillMaxWidth(progress).height(4.dp).background(C.Amber))

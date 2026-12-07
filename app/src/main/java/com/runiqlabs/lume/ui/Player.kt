@@ -105,6 +105,10 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
     var countdown by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     var panel by remember { mutableStateOf(false) }
+    var showSkip by remember { mutableStateOf(false) }
+    var skipped by remember { mutableStateOf(false) }
+    var bufferingSince by remember { mutableLongStateOf(0L) }
+    var bufferHint by remember { mutableStateOf<String?>(null) }
     var tracksTick by remember { mutableIntStateOf(0) }
     var subSize by remember { mutableIntStateOf(Prefs.subSize) }
     var subBg by remember { mutableStateOf(Prefs.subBg) }
@@ -149,6 +153,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         retries = 0
         nextUp = null
         recsOpen = false; recsAsked = false; recs = emptyList()
+        skipped = false; showSkip = false
         load(items[index].startAt)
         touch()
     }
@@ -226,14 +231,48 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                 }
             }
             if (++tick % 20 == 0) saveProgress()
+            // Pular abertura: aparece no ponto em que você pulou nos outros episódios
+            val ep = items[index]
+            val intro = ep.seriesId?.let { Store.intro(it) }
+            showSkip = ep.kind == "episode" && intro != null && !skipped &&
+                position in (intro.start - 3000)..(intro.end - 8000)
+            // Travou? Mostra se o problema é a lista
+            if (buffering && status == null) {
+                if (bufferingSince == 0L) bufferingSince = System.currentTimeMillis()
+                else if (System.currentTimeMillis() - bufferingSince > 6000) {
+                    val mbps = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(ctx).bitrateEstimate / 1_000_000.0
+                    bufferHint = if (mbps > 0.1) "A lista está entregando só ${String.format(java.util.Locale.US, "%.1f", mbps)} Mbps agora. A travada vem da lista, não do app."
+                    else "Esperando o servidor da lista responder…"
+                }
+            } else { bufferingSince = 0L; bufferHint = null }
             delay(500)
         }
     }
 
     // Avanço suave: junta vários toques e só pula quando você solta
+    /** Se você pula a abertura no começo do episódio, o Lume aprende onde ela fica. */
+    fun learnIntro(from: Long, to: Long) {
+        val it = items[index]
+        val sid = it.seriesId ?: return
+        if (it.kind != "episode" || skipped) return
+        val jump = to - from
+        if (from < 8 * 60_000L && jump in 20_000L..240_000L) {
+            Store.setIntro(sid, from, to)
+            skipped = true
+        }
+    }
+
+    fun skipIntro() {
+        val sid = items[index].seriesId ?: return
+        val intro = Store.intro(sid) ?: return
+        player.seekTo(intro.end)
+        skipped = true; showSkip = false
+    }
+
     LaunchedEffect(pendingSeek) {
         val target = pendingSeek ?: return@LaunchedEffect
         delay(650)
+        learnIntro(player.currentPosition, target)
         player.seekTo(target)
         position = target
         pendingSeek = null
@@ -292,7 +331,8 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                     Key.DirectionUp, Key.ChannelUp -> { if (live) zap(-1) else touch(); true }
                     Key.DirectionDown, Key.ChannelDown -> { if (live) zap(1) else { panel = true; overlay = false }; true }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.Spacebar -> {
-                        if (nextUp != null) countdown = 0
+                        if (showSkip) skipIntro()
+                        else if (nextUp != null) countdown = 0
                         else if (pendingSeek != null) { player.seekTo(pendingSeek!!); pendingSeek = null }
                         else if (player.isPlaying) player.pause() else player.play()
                         touch(); true
@@ -321,7 +361,22 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         )
 
         if (buffering && status == null && pendingSeek == null) {
-            Box(Modifier.align(Alignment.Center)) { Spinner(44.dp) }
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Spinner(44.dp)
+                bufferHint?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(C.Scrim).padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        T(it, 13, C.Text, maxLines = 2)
+                    }
+                }
+            }
+        }
+
+        if (showSkip && !panel) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = if (overlay) 110.dp else 40.dp)
+                    .clip(RoundedCornerShape(50)).background(C.Text).padding(horizontal = 18.dp, vertical = 10.dp)
+            ) { T("Pular abertura  ·  OK", 15, C.Bg, FontWeight.SemiBold) }
         }
 
         status?.let {

@@ -35,10 +35,14 @@ data class Progress(
 data class Fav(val key: String, val kind: String, val id: String, val title: String, val poster: String? = null)
 
 @Serializable
+data class Intro(val start: Long, val end: Long)
+
+@Serializable
 data class StoreData(
     val progress: List<Progress> = emptyList(),
     val favs: List<Fav> = emptyList(),
     val hidden: List<String> = emptyList(),   // grupos tirados do Continue assistindo
+    val intros: Map<String, Intro> = emptyMap(), // abertura de cada série (para "Pular abertura")
 )
 
 /** Guarda no aparelho: onde você parou e seus favoritos. */
@@ -102,6 +106,13 @@ object Store {
             .filter { (it.kind == "episode") || (!it.finished && it.position >= 30_000) }
             .sortedByDescending { it.updatedAt }
             .take(24)
+
+    fun intro(seriesId: String): Intro? = data.value.intros[seriesId]
+
+    fun setIntro(seriesId: String, start: Long, end: Long) {
+        data.value = data.value.copy(intros = data.value.intros + (seriesId to Intro(start, end)))
+        save()
+    }
 
     fun isFav(key: String) = data.value.favs.any { it.key == key }
 

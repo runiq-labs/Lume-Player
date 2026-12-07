@@ -34,11 +34,14 @@ private fun Backdrop(url: String?) {
 @Composable
 fun MovieDetailScreen(m: Movie, nav: Nav) {
     val store by Store.data.collectAsState()
-    val prog = store.progress.firstOrNull { it.key == m.key }
+    val allVersions = remember(m) { listOf(m) + m.versions }
+    var chosen by remember { mutableStateOf(m) }
+    val versionKeys = remember(m) { allVersions.map { it.key }.toSet() }
+    val prog = store.progress.filter { it.key in versionKeys }.maxByOrNull { it.updatedAt }
     val isFav = store.favs.any { it.key == m.key }
     var info by remember { mutableStateOf<VodInfo?>(null) }
     var tmdb by remember { mutableStateOf<TmdbInfo?>(null) }
-    val poster = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon)
+    val poster = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon, m.sortKey)
     val first = remember { FocusRequester() }
 
     LaunchedEffect(m.id) {
@@ -48,7 +51,9 @@ fun MovieDetailScreen(m: Movie, nav: Nav) {
     LaunchedEffect(Unit) { delay(100); if (FocusMemory.pending == null) runCatching { first.requestFocus() } }
 
     fun play(from: Long) {
-        nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", m.id, m.ext, m.title, poster = poster, startAt = from)))))
+        // continuar sempre na versão em que você parou
+        val v = if (from > 0 && prog != null) allVersions.firstOrNull { it.id == prog.streamId } ?: chosen else chosen
+        nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", v.id, v.ext, m.title, poster = poster, startAt = from)))))
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -64,12 +69,24 @@ fun MovieDetailScreen(m: Movie, nav: Nav) {
                     m.year?.let { T(it.toString(), 14, C.Muted) }
                     info?.genre?.let { T(it, 14, C.Muted) }
                     info?.duration?.let { T(it, 14, C.Muted) }
-                    tmdb?.rating?.let { T("★ $it", 14, C.Amber, FontWeight.SemiBold) }
+                    (tmdb?.rating ?: m.ratingText ?: info?.rating)?.let { T("★ $it", 14, C.Amber, FontWeight.SemiBold) }
                     m.lang?.let { LangBadge(it) }
                 }
                 val plot = tmdb?.overview?.takeIf { it.isNotBlank() } ?: info?.plot
                 if (plot != null) T(plot, 15, C.Text.copy(alpha = 0.85f), maxLines = 6)
                 info?.cast?.let { T("Elenco: $it", 12, C.Dim, maxLines = 2) }
+                if (allVersions.size > 1) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        T("Versão:", 13, C.Muted)
+                        allVersions.forEach { v ->
+                            val label = listOfNotNull(
+                                when (v.lang) { Lang.DUB -> "Dublado"; Lang.LEG -> "Legendado"; null -> null },
+                                v.quality,
+                            ).joinToString(" · ").ifBlank { "Versão ${allVersions.indexOf(v) + 1}" }
+                            Pill(label, onClick = { chosen = v }, selected = chosen.id == v.id)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (prog != null && !prog.finished && prog.position > 30_000) {
@@ -129,7 +146,7 @@ fun SeriesDetailScreen(s: Series, focusEpisode: String?, nav: Nav) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         s.year?.let { T(it.toString(), 14, C.Muted) }
                         info?.seasons?.size?.let { T("$it temporada${if (it > 1) "s" else ""}", 14, C.Muted) }
-                        tmdb?.rating?.let { T("★ $it", 14, C.Amber, FontWeight.SemiBold) }
+                        (tmdb?.rating ?: s.ratingText)?.let { T("★ $it", 14, C.Amber, FontWeight.SemiBold) }
                         s.lang?.let { LangBadge(it) }
                     }
                     val plot = tmdb?.overview?.takeIf { it.isNotBlank() } ?: info?.plot ?: s.plot

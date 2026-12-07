@@ -43,9 +43,24 @@ object Prefs {
     private fun str(k: String) = sp.getString(k, "") ?: ""
     private fun put(k: String, v: String) = sp.edit().putString(k, v).apply()
 
-    var server: String get() = str("server"); set(v) = put("server", v)
-    var user: String get() = str("user"); set(v) = put("user", v)
-    var pass: String get() = str("pass"); set(v) = put("pass", v)
+    /** 1 = lista principal, 2 = lista reserva */
+    var slot: Int
+        get() = sp.getInt("slot", 1)
+        set(v) = sp.edit().putInt("slot", v).apply()
+    private fun k(base: String, s: Int = slot) = if (s == 1) base else "$base$s"
+
+    var server: String get() = str(k("server")); set(v) = put(k("server"), v)
+    var user: String get() = str(k("user")); set(v) = put(k("user"), v)
+    var pass: String get() = str(k("pass")); set(v) = put(k("pass"), v)
+
+    fun serverOf(s: Int) = str(k("server", s))
+    fun hasSlot(s: Int) = str(k("server", s)).isNotBlank() && str(k("user", s)).isNotBlank()
+    fun saveCreds(s: Int, server: String, user: String, pass: String) {
+        sp.edit().putString(k("server", s), server).putString(k("user", s), user).putString(k("pass", s), pass).apply()
+    }
+    fun removeSlot(s: Int) {
+        sp.edit().remove(k("server", s)).remove(k("user", s)).remove(k("pass", s)).apply()
+    }
     var tmdbKey: String get() = str("tmdb"); set(v) = put("tmdb", v)
     var liveTs: Boolean
         get() = sp.getBoolean("liveTs", false)
@@ -63,8 +78,12 @@ object Prefs {
 
     val loggedIn get() = server.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
 
+    /** Sai da lista em uso; se houver a outra, passa a usar ela. */
     fun logout() {
-        sp.edit().remove("server").remove("user").remove("pass").apply()
+        val cur = slot
+        removeSlot(cur)
+        val other = if (cur == 1) 2 else 1
+        if (hasSlot(other)) slot = other
     }
 }
 
@@ -95,8 +114,12 @@ data class Movie(
     val tmdbId: String?,
     val lang: Lang?,
     val sortKey: String,
+    val rating: Double? = null,
+    val quality: String? = null,          // 4K, FHD, HD... tirado do nome
+    val versions: List<Movie> = emptyList(), // o mesmo filme em outras versões (LEG, 4K...)
 ) {
     val key get() = "m:$id"
+    val ratingText get() = rating?.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1f", it) }
 }
 
 data class Series(
@@ -110,8 +133,10 @@ data class Series(
     val lang: Lang?,
     val plot: String?,
     val sortKey: String,
+    val rating: Double? = null,
 ) {
     val key get() = "s:$id"
+    val ratingText get() = rating?.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1f", it) }
 }
 
 data class Channel(
@@ -174,6 +199,18 @@ object Catalog {
         t = yearAtEnd.replace(t, " ")
         t = t.replace(Regex("""\s{2,}"""), " ").trim().trim('-', '|', '–', ':', ' ')
         return t.ifBlank { name.trim() }
+    }
+
+    private val qualityRx = Regex("""\b(4K|UHD|2160P|FHD|1080P|HD|720P|SD|HEVC|H265)\b""", RegexOption.IGNORE_CASE)
+
+    fun quality(name: String): String? = qualityRx.find(name)?.value?.uppercase()?.let {
+        when (it) { "UHD", "2160P" -> "4K"; "1080P" -> "FHD"; "720P" -> "HD"; "H265" -> "HEVC"; else -> it }
+    }
+
+    /** Nota de 0 a 10 (algumas listas mandam de 0 a 5). */
+    fun rating(r10: String?, r5: String?): Double? {
+        r10?.toDoubleOrNull()?.takeIf { it > 0 && it <= 10 }?.let { return it }
+        return r5?.toDoubleOrNull()?.takeIf { it > 0 && it <= 5 }?.let { it * 2 }
     }
 
     fun cleanCategory(name: String): String = catPrefix.replace(name, "").trim().ifBlank { name.trim() }

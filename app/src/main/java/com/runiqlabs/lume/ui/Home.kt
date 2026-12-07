@@ -66,6 +66,13 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav) {
         if (lib.refreshing) {
             Spinner(14.dp); T("atualizando lista", 11, C.Dim)
         }
+        val acc by AccountState.info.collectAsState()
+        val days = acc?.daysLeft
+        if (days != null && days <= 7) {
+            Box(Modifier.clip(RoundedCornerShape(50)).background(C.Amber.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                T(if (days < 0) "Lista vencida" else if (days == 0L) "Lista vence hoje" else "Lista vence em $days dias", 12, C.AmberLight, FontWeight.SemiBold)
+            }
+        }
         Pill("Buscar", onClick = { nav.go(Route.Search) }, icon = { SearchIcon(it, 14.dp) }, focusKey = "top:search")
         Pill("", onClick = { nav.go(Route.Settings) }, icon = { GearIcon(it, 16.dp) }, focusKey = "top:settings")
         T(clock, 16, C.Muted, FontWeight.Medium)
@@ -91,7 +98,7 @@ private fun StartTab(lib: Lib, nav: Nav) {
     }
 
     LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item(key = "hero") { Hero(cont.firstOrNull(), lib.launches.firstOrNull(), nav) }
+        item(key = "hero") { HeroCarousel(lib, nav) }
         if (cont.isNotEmpty()) item(key = "cont") { Column {
             ShelfTitle("Continue assistindo", "de onde você parou")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -211,10 +218,11 @@ fun MovieCard(m: Movie, nav: Nav, keyPrefix: String, width: androidx.compose.ui.
 
 @Composable
 fun MovieCardAt(m: Movie, keyPrefix: String, width: androidx.compose.ui.unit.Dp?, onFocused: (() -> Unit)? = null, fr: FocusRequester? = null, open: (Route) -> Unit) {
-    val img = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon)
+    val img = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon, m.sortKey)
     PosterCard(
         m.title, img, m.lang, m.year?.toString(), width, focusKey = "$keyPrefix:${m.id}", onFocused = onFocused, focusRequester = fr,
         onLongClick = { fr -> ItemMenu.open(m.title, movieMenu(m, img, open), fr) },
+        rating = m.ratingText,
     ) { open(Route.MovieDetail(m)) }
 }
 
@@ -225,10 +233,11 @@ fun SeriesCard(s: Series, nav: Nav, keyPrefix: String, width: androidx.compose.u
 
 @Composable
 fun SeriesCardAt(s: Series, keyPrefix: String, width: androidx.compose.ui.unit.Dp?, fr: FocusRequester? = null, open: (Route) -> Unit) {
-    val img = rememberPoster("tv", s.tmdbId, s.title, s.year, s.cover)
+    val img = rememberPoster("tv", s.tmdbId, s.title, s.year, s.cover, s.sortKey)
     PosterCard(
         s.title, img, s.lang, s.year?.toString(), width, focusKey = "$keyPrefix:${s.id}", focusRequester = fr,
         onLongClick = { fr -> ItemMenu.open(s.title, seriesMenu(s, img, open), fr) },
+        rating = s.ratingText,
     ) { open(Route.SeriesDetail(s)) }
 }
 
@@ -254,65 +263,74 @@ private fun SeriesRow(list: List<Series>, nav: Nav, keyPrefix: String) {
     }
 }
 
+/** Destaque do topo: lançamentos passando sozinhos, com capa, nota e resumo. */
 @Composable
-private fun Hero(p: Progress?, fallback: Movie?, nav: Nav) {
-    val scope = rememberCoroutineScope()
+private fun HeroCarousel(lib: Lib, nav: Nav) {
+    val items = remember(lib) {
+        lib.launches.sortedWith(compareByDescending<Movie> { it.year ?: 0 }.thenByDescending { it.added }).take(10)
+    }
+    if (items.isEmpty()) return
+    var idx by rememberSaveable { mutableIntStateOf(0) }
+    var heroFocused by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        if (FocusMemory.pending == null) { delay(120); runCatching { first.requestFocus() } }
+        if (FocusMemory.pending == null) { delay(150); runCatching { first.requestFocus() } }
     }
-    val title: String
-    val meta: String
-    var backdrop by remember { mutableStateOf<String?>(null) }
-    if (p != null) {
-        val show = p.seriesId?.let { Library.series(it) }
-        title = show?.title ?: p.title
-        meta = if (p.kind == "episode") "T${p.season} · E${p.episode}" else ""
-        LaunchedEffect(p.group) {
-            backdrop = if (show != null) Tmdb.info("tv", show.tmdbId, show.title, show.year)?.backdrop
-            else Library.movie(p.streamId)?.let { Tmdb.info("movie", it.tmdbId, it.title, it.year)?.backdrop }
+    // troca sozinho a cada 8 s (para enquanto você está com o controle em cima)
+    LaunchedEffect(items, heroFocused) {
+        while (true) {
+            delay(8000)
+            if (!heroFocused) idx = (idx + 1) % items.size
         }
-    } else if (fallback != null) {
-        title = fallback.title
-        meta = listOfNotNull(fallback.year?.toString(), fallback.lang?.name).joinToString(" · ")
-        LaunchedEffect(fallback.id) { backdrop = Tmdb.info("movie", fallback.tmdbId, fallback.title, fallback.year)?.backdrop }
-    } else return
+    }
+    val m = items[idx.coerceIn(0, items.lastIndex)]
+    var tmdb by remember { mutableStateOf<TmdbInfo?>(null) }
+    var vod by remember { mutableStateOf<VodInfo?>(null) }
+    LaunchedEffect(m.id) {
+        tmdb = null; vod = null
+        tmdb = Tmdb.info("movie", m.tmdbId, m.title, m.year)
+        if (tmdb?.overview.isNullOrBlank() || tmdb?.backdrop == null) Session.x?.let { vod = Library.vodInfo(it, m.id) }
+    }
+    val rating = tmdb?.rating ?: m.ratingText ?: vod?.rating
+    val plot = tmdb?.overview?.takeIf { it.isNotBlank() } ?: vod?.plot
+    val backdrop = tmdb?.backdrop ?: vod?.backdrop
+    val poster = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon, m.sortKey)
 
     val shape = RoundedCornerShape(20.dp)
-    Row(Modifier.fillMaxWidth().height(190.dp).clip(shape).background(C.Surface).border(1.dp, C.Border, shape)) {
-        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.Center) {
-            T(if (p != null) "CONTINUE ASSISTINDO" else "LANÇAMENTO", 11, C.Amber, FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            T(title, 28, weight = FontWeight.SemiBold, maxLines = 2)
-            if (meta.isNotBlank()) T(meta, 13, C.Muted)
-            if (p != null && !p.finished && p.duration > 0) {
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.width(280.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(C.Border)) {
-                    Box(Modifier.fillMaxWidth(p.fraction).height(5.dp).background(C.Amber))
-                }
+    Row(Modifier.fillMaxWidth().height(200.dp).clip(shape).background(C.Surface).border(1.dp, C.Border, shape)) {
+        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 26.dp, vertical = 18.dp), verticalArrangement = Arrangement.Center) {
+            T("LANÇAMENTO", 11, C.Amber, FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            T(m.title, 26, weight = FontWeight.SemiBold, maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                m.year?.let { T(it.toString(), 13, C.Muted) }
+                if (rating != null) T("★ $rating", 13, C.Amber, FontWeight.SemiBold)
+                m.lang?.let { LangBadge(it) }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (p != null) {
-                    val label = when {
-                        p.kind == "episode" && p.finished -> "Próximo episódio"
-                        p.duration > 0 -> "Continuar · ${fmtLeft(p.position, p.duration)}"
-                        else -> "Continuar"
-                    }
-                    Pill(label, onClick = { scope.launch { resume(p, nav) } }, primary = true, focusRequester = first, icon = { PlayIcon(it) })
-                    Pill("Detalhes", onClick = {
-                        val s = p.seriesId?.let { Library.series(it) }
-                        if (s != null) nav.go(Route.SeriesDetail(s)) else Library.movie(p.streamId)?.let { nav.go(Route.MovieDetail(it)) }
-                    })
-                } else if (fallback != null) {
-                    Pill("Ver filme", onClick = { nav.go(Route.MovieDetail(fallback)) }, primary = true, focusRequester = first, icon = { PlayIcon(it) })
+            if (plot != null) {
+                Spacer(Modifier.height(6.dp))
+                T(plot, 13, C.Text.copy(alpha = 0.8f), maxLines = 3)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Pill("Assistir", onClick = {
+                    nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", m.id, m.ext, m.title, poster = poster)))))
+                }, primary = true, focusRequester = first, icon = { PlayIcon(it) }, onFocused = { heroFocused = true }, focusKey = "hero:play")
+                Pill("Detalhes", onClick = { nav.go(Route.MovieDetail(m)) }, onFocused = { heroFocused = true }, focusKey = "hero:info")
+                Spacer(Modifier.width(8.dp))
+                items.forEachIndexed { i, _ ->
+                    Box(Modifier.size(if (i == idx) 18.dp else 6.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(if (i == idx) C.Amber else C.Border))
                 }
             }
         }
-        Box(Modifier.width(420.dp).fillMaxHeight()) {
-            if (backdrop != null) Poster(backdrop, "", Modifier.fillMaxSize(), 840, 380)
-            else if (p?.poster != null) Poster(p.poster, "", Modifier.fillMaxSize(), 840, 380)
+        Box(Modifier.width(400.dp).fillMaxHeight()) {
+            val img = backdrop ?: poster
+            if (img != null) Poster(img, "", Modifier.fillMaxSize(), 800, 400)
         }
+    }
+    // quando o foco sai do destaque, volta a girar
+    LaunchedEffect(heroFocused) {
+        if (heroFocused) { delay(15000); heroFocused = false }
     }
 }
 

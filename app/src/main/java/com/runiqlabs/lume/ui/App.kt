@@ -18,6 +18,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -54,6 +59,7 @@ sealed interface Route {
     data class Play(val req: PlayRequest, val id: Long = System.nanoTime()) : Route { override val key = "play:$id" }
     data object Search : Route { override val key = "search" }
     data object Settings : Route { override val key = "settings" }
+    data object AddBackup : Route { override val key = "addBackup" }
 }
 
 class Nav(private val stack: SnapshotStateList<Route>) {
@@ -64,34 +70,49 @@ class Nav(private val stack: SnapshotStateList<Route>) {
     fun replaceTop(r: Route) { stack[stack.lastIndex] = r }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LumeApp() {
     val lib by Library.state.collectAsState()
     var loggedIn by remember { mutableStateOf(Prefs.loggedIn) }
+    var slot by remember { mutableIntStateOf(Prefs.slot) }
     val stack = remember { mutableStateListOf<Route>(Route.Home) }
     val nav = remember { Nav(stack) }
     val holder = rememberSaveableStateHolder()
     var update by remember { mutableStateOf<Updater.Info?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(loggedIn) {
+    LaunchedEffect(loggedIn, slot) {
         if (loggedIn) {
             val x = Session.open()
+            AccountState.info.value = null
             Library.loadCache()
+            launch { AccountState.info.value = x.account() }
             Library.refresh(x)
         }
+    }
+    fun switchTo(n: Int) {
+        if (!Prefs.hasSlot(n)) return
+        Prefs.slot = n
+        Library.reset()
+        stack.clear(); stack.add(Route.Home)
+        slot = n
     }
     LaunchedEffect(Unit) {
         delay(5000)
         update = Updater.check()
     }
 
+    CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides TvScroll) {
     Box(Modifier.fillMaxSize().background(C.Bg)) {
         when {
             !loggedIn -> LoginScreen(onDone = { loggedIn = true })
-            !lib.ready -> LoadingScreen(lib, onRetry = { scope.launch { Library.refresh(Session.open()) } }, onLogout = {
-                Prefs.logout(); Library.clear(); loggedIn = false
-            })
+            !lib.ready -> LoadingScreen(
+                lib,
+                onRetry = { scope.launch { Library.refresh(Session.open()) } },
+                onLogout = { Prefs.logout(); Library.clear(); loggedIn = Prefs.loggedIn; slot = Prefs.slot },
+                onBackup = if (Prefs.hasSlot(if (slot == 1) 2 else 1)) ({ switchTo(if (slot == 1) 2 else 1) }) else null,
+            )
             else -> {
                 BackHandler(enabled = nav.depth > 1) { nav.back() }
                 val top = nav.top
@@ -106,16 +127,34 @@ fun LumeApp() {
                             nav,
                             onCheckUpdate = { scope.launch { update = Updater.check() ?: Updater.Info("", "", "") } },
                             onLogout = {
-                                Prefs.logout(); Library.clear(); Store.clearProgress()
-                                stack.clear(); stack.add(Route.Home); loggedIn = false
+                                Prefs.logout(); Library.clear()
+                                stack.clear(); stack.add(Route.Home)
+                                loggedIn = Prefs.loggedIn; slot = Prefs.slot
                             },
+                            onSwitch = { switchTo(it) },
                         )
+                        is Route.AddBackup -> LoginScreen(slot = 2, onDone = { nav.back() }, onCancel = { nav.back() })
                     }
                 }
             }
         }
         ItemMenuOverlay()
         update?.let { info -> UpdateDialog(info, onClose = { update = null }) }
+    }
+    }
+}
+
+/** Rolagem de TV: o item selecionado fica sempre perto do começo da tela e desliza suave. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val TvScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> =
+        androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val target = containerSize * 0.08f
+        val fits = size <= containerSize
+        val leading = if (fits && containerSize - target < size) containerSize - size else target
+        return offset - leading
     }
 }
 
@@ -134,6 +173,9 @@ fun ItemMenuOverlay() {
     }
     if (req == null) return
     val first = remember(req) { FocusRequester() }
+    // O OK que abriu o menu ainda está apertado: só vale o próximo OK depois de soltar
+    var released by remember(req) { mutableStateOf(false) }
+    val openedAt = remember(req) { System.currentTimeMillis() }
     LaunchedEffect(req) { delay(60); runCatching { first.requestFocus() } }
     BackHandler { ItemMenu.close() }
     Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
@@ -141,13 +183,23 @@ fun ItemMenuOverlay() {
             Modifier.width(360.dp).clip(RoundedCornerShape(18.dp)).background(C.Surface)
                 .border(1.dp, C.Border, RoundedCornerShape(18.dp)).padding(20.dp)
                 .focusProperties { exit = { FocusRequester.Cancel } }
+                .onPreviewKeyEvent { e ->
+                    val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+                    if (!ok) return@onPreviewKeyEvent false
+                    if (!released) {
+                        if (e.type == KeyEventType.KeyUp) released = true
+                        true
+                    } else e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount > 0
+                }
                 .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             T(req.title, 18, weight = FontWeight.SemiBold, maxLines = 2)
             Spacer(Modifier.height(4.dp))
             req.options.forEachIndexed { i, opt ->
-                TvBox(onClick = { ItemMenu.close(); opt.action() }, Modifier.fillMaxWidth(), if (i == 0) first else null) { f ->
+                TvBox(onClick = {
+                    if (released && System.currentTimeMillis() - openedAt > 350) { ItemMenu.close(); opt.action() }
+                }, Modifier.fillMaxWidth(), if (i == 0) first else null) { f ->
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                             .background(if (f) C.Amber else C.Surface2).padding(horizontal = 14.dp, vertical = 10.dp)
@@ -160,10 +212,10 @@ fun ItemMenuOverlay() {
 
 // ---------------- Login ----------------
 @Composable
-fun LoginScreen(onDone: () -> Unit) {
-    var server by remember { mutableStateOf(Prefs.server.ifBlank { "http://" }) }
-    var user by remember { mutableStateOf(Prefs.user) }
-    var pass by remember { mutableStateOf(Prefs.pass) }
+fun LoginScreen(slot: Int = Prefs.slot, onDone: () -> Unit, onCancel: (() -> Unit)? = null) {
+    var server by remember { mutableStateOf(Prefs.serverOf(slot).ifBlank { "http://" }) }
+    var user by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -173,8 +225,12 @@ fun LoginScreen(onDone: () -> Unit) {
     Row(Modifier.fillMaxSize().padding(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LumeLogo(72.dp)
-            T("Lume Player", 36, weight = FontWeight.SemiBold)
-            T("Entre com os dados que o seu fornecedor mandou (formato Xtream).", 15, C.Muted, maxLines = 3)
+            T(if (slot == 2) "Lista reserva" else "Lume Player", 36, weight = FontWeight.SemiBold)
+            T(
+                if (slot == 2) "Cadastre uma segunda lista. Se a principal cair, você troca com um clique nos Ajustes."
+                else "Entre com os dados que o seu fornecedor mandou (formato Xtream).",
+                15, C.Muted, maxLines = 3,
+            )
             T("Seus dados ficam só neste aparelho.", 13, C.Dim)
         }
         Column(Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -191,11 +247,12 @@ fun LoginScreen(onDone: () -> Unit) {
                     val err = x.auth()
                     busy = false
                     if (err == null) {
-                        Prefs.server = x.base; Prefs.user = user.trim(); Prefs.pass = pass.trim()
+                        Prefs.saveCreds(slot, x.base, user.trim(), pass.trim())
                         onDone()
                     } else error = err
                 }
             }, primary = true)
+            if (onCancel != null && !busy) Pill("Cancelar", onCancel)
         }
     }
 }
@@ -233,7 +290,7 @@ fun LumeField(
 
 // ---------------- Carregando ----------------
 @Composable
-fun LoadingScreen(lib: Lib, onRetry: () -> Unit, onLogout: () -> Unit) {
+fun LoadingScreen(lib: Lib, onRetry: () -> Unit, onLogout: () -> Unit, onBackup: (() -> Unit)? = null) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         LumeLogo(80.dp)
         Spacer(Modifier.height(16.dp))
@@ -249,7 +306,8 @@ fun LoadingScreen(lib: Lib, onRetry: () -> Unit, onLogout: () -> Unit) {
             LaunchedEffect(Unit) { delay(80); runCatching { fr.requestFocus() } }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Pill("Tentar de novo", onRetry, primary = true, focusRequester = fr)
-                Pill("Trocar lista", onLogout)
+                if (onBackup != null) Pill("Usar a outra lista", onBackup)
+                Pill("Sair desta lista", onLogout)
             }
         }
     }

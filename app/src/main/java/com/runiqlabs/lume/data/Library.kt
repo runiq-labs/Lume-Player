@@ -49,6 +49,16 @@ class Xtream(server: String, val user: String, val pass: String) {
 
     suspend fun call(action: String, extra: String = ""): JsonElement = getJson(api(action, extra))
 
+    /** Vencimento e status da assinatura. */
+    suspend fun account(): Account? = runCatching {
+        val ui = getJson(api(null)).obj()?.get("user_info").obj() ?: return null
+        Account(
+            expires = ui.s("exp_date")?.toLongOrNull()?.takeIf { it > 0 }?.times(1000),
+            status = ui.s("status"),
+            maxConnections = ui.i("max_connections"),
+        )
+    }.getOrNull()
+
     suspend fun download(action: String, out: File) = withContext(Dispatchers.IO) {
         Http.client.newCall(Http.request(api(action))).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
@@ -82,6 +92,8 @@ data class RawVod(
     @SerialName("container_extension") val ext: String? = null,
     val tmdb: String? = null,
     val year: String? = null,
+    val rating: String? = null,
+    @SerialName("rating_5based") val rating5: String? = null,
 )
 
 @Serializable
@@ -96,6 +108,8 @@ data class RawSeries(
     @SerialName("category_id") val categoryId: String? = null,
     val tmdb: String? = null,
     val year: String? = null,
+    val rating: String? = null,
+    @SerialName("rating_5based") val rating5: String? = null,
 )
 
 @Serializable
@@ -106,6 +120,14 @@ data class RawLive(
     @SerialName("stream_icon") val icon: String? = null,
     @SerialName("category_id") val categoryId: String? = null,
 )
+
+data class Account(val expires: Long?, val status: String?, val maxConnections: Int?) {
+    val daysLeft: Long? get() = expires?.let { (it - System.currentTimeMillis()) / 86_400_000L }
+}
+
+object AccountState {
+    val info = MutableStateFlow<Account?>(null)
+}
 
 data class CatEntry(val id: String, val label: String, val count: Int)
 
@@ -134,17 +156,26 @@ data class Lib(
     val newSeries: List<Series> by lazy { series.sortedByDescending { it.updated } }
 }
 
-data class VodInfo(val plot: String?, val genre: String?, val duration: String?, val backdrop: String?, val cast: String?)
+data class VodInfo(val plot: String?, val genre: String?, val duration: String?, val backdrop: String?, val cast: String?, val rating: String? = null)
 data class SeriesInfo(val plot: String?, val backdrop: String?, val seasons: Map<Int, List<Episode>>)
 
 @OptIn(ExperimentalSerializationApi::class)
 object Library {
     val state = MutableStateFlow(Lib())
-    private lateinit var dir: File
+    private lateinit var base: File
+    private val dir: File get() = File(base, "slot${Prefs.slot}").apply { mkdirs() }
     private val seriesCache = HashMap<String, SeriesInfo>()
 
     fun init(ctx: Context) {
-        dir = File(ctx.filesDir, "lists").apply { mkdirs() }
+        base = File(ctx.filesDir, "lists").apply { mkdirs() }
+        // arquivos da versão antiga vão para a lista principal
+        val s1 = File(base, "slot1").apply { mkdirs() }
+        base.listFiles()?.filter { it.isFile }?.forEach { it.renameTo(File(s1, it.name)) }
+    }
+
+    fun reset() {
+        seriesCache.clear()
+        state.value = Lib()
     }
 
     fun hasCache() = File(dir, "vod.json").exists() || File(dir, "live.json").exists()
@@ -200,7 +231,7 @@ object Library {
         // Filmes
         val vodCats = read<RawCat>("vod_cats.json").mapNotNull { c -> c.id?.let { Category(it, Catalog.cleanCategory(c.name ?: "")) } }
         val vodCatName = vodCats.associate { it.id to it.name }
-        val movies = read<RawVod>("vod.json").mapNotNull { r ->
+        val allMovies = read<RawVod>("vod.json").mapNotNull { r ->
             val id = r.streamId ?: return@mapNotNull null
             val name = r.name ?: return@mapNotNull null
             val title = Catalog.cleanTitle(name)
@@ -215,9 +246,29 @@ object Library {
                 tmdbId = r.tmdb?.takeIf { it.toLongOrNull() != null && it != "0" },
                 lang = Catalog.lang(name, vodCatName[r.categoryId]),
                 sortKey = Catalog.norm(title),
+                rating = Catalog.rating(r.rating, r.rating5),
+                quality = Catalog.quality(name),
             )
         }.sortedByDescending { it.added }
-        val moviesByCat = movies.groupBy { it.categoryId ?: "" }
+        // O mesmo filme em várias versões (DUB, LEG, 4K…) vira uma capa só
+        val groups = LinkedHashMap<String, MutableList<Movie>>()
+        for (m in allMovies) groups.getOrPut("${m.sortKey}|${m.year ?: ""}") { ArrayList(2) }.add(m)
+        val movies = groups.values.map { g ->
+            if (g.size == 1) g[0] else {
+                val main = g.firstOrNull { it.lang == Lang.DUB } ?: g[0]
+                main.copy(
+                    versions = g.filter { it !== main },
+                    rating = main.rating ?: g.firstNotNullOfOrNull { it.rating },
+                    tmdbId = main.tmdbId ?: g.firstNotNullOfOrNull { it.tmdbId },
+                    added = g.maxOf { it.added },
+                )
+            }
+        }.sortedByDescending { it.added }
+        val moviesByCat = HashMap<String, MutableList<Movie>>()
+        for (m in movies) {
+            val cats = (listOf(m.categoryId) + m.versions.map { it.categoryId }).map { it ?: "" }.distinct()
+            for (c in cats) moviesByCat.getOrPut(c) { ArrayList() }.add(m)
+        }
 
         // Séries
         val serCats = read<RawCat>("series_cats.json").mapNotNull { c -> c.id?.let { Category(it, Catalog.cleanCategory(c.name ?: "")) } }
@@ -237,6 +288,7 @@ object Library {
                 lang = Catalog.lang(name, serCatName[r.categoryId]),
                 plot = r.plot,
                 sortKey = Catalog.norm(title),
+                rating = Catalog.rating(r.rating, r.rating5),
             )
         }.sortedByDescending { it.updated }
         val seriesByCat = series.groupBy { it.categoryId ?: "" }
@@ -267,7 +319,7 @@ object Library {
         )
     }
 
-    fun movie(id: String): Movie? = state.value.movies.firstOrNull { it.id == id }
+    fun movie(id: String): Movie? = state.value.movies.firstOrNull { it.id == id || it.versions.any { v -> v.id == id } }
     fun series(id: String): Series? = state.value.series.firstOrNull { it.id == id }
 
     suspend fun vodInfo(x: Xtream, id: String): VodInfo? = runCatching {
@@ -281,6 +333,7 @@ object Library {
             duration = info.s("duration"),
             backdrop = backdrop?.takeIf { it.startsWith("http") },
             cast = info.s("cast") ?: info.s("actors"),
+            rating = info.s("rating")?.toDoubleOrNull()?.takeIf { it > 0 && it <= 10 }?.let { String.format(java.util.Locale.US, "%.1f", it) },
         )
     }.getOrNull()
 
