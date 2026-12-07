@@ -144,17 +144,21 @@ fun LumeApp() {
     }
 }
 
-/** Rolagem de TV: o item selecionado fica sempre perto do começo da tela e desliza suave. */
+/** Rolagem de TV: só mexe a tela quando o item sai da área visível, deixando uma folga nas bordas. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val TvScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> =
-        androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        androidx.compose.animation.core.tween(durationMillis = 160, easing = androidx.compose.animation.core.LinearOutSlowInEasing)
 
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val target = containerSize * 0.08f
-        val fits = size <= containerSize
-        val leading = if (fits && containerSize - target < size) containerSize - size else target
-        return offset - leading
+        val pad = (containerSize * 0.12f).coerceAtMost(90f * 2.5f)
+        val trailing = offset + size
+        return when {
+            size > containerSize - 2 * pad -> offset - pad           // item grande: alinha no topo
+            offset < pad -> offset - pad                             // passou do topo: sobe o mínimo
+            trailing > containerSize - pad -> trailing - (containerSize - pad) // passou do fim: desce o mínimo
+            else -> 0f                                               // já está visível: não mexe
+        }
     }
 }
 

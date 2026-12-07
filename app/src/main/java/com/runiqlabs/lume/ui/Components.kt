@@ -100,7 +100,7 @@ fun TvBox(
     var longFired by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val fr = focusRequester ?: remember { FocusRequester() }
-    if (focusKey != null) {
+    if (focusKey != null && FocusMemory.pending == focusKey) {
         LaunchedEffect(focusKey) {
             if (FocusMemory.pending == focusKey) {
                 delay(60)
@@ -286,7 +286,7 @@ fun Poster(url: String?, title: String, modifier: Modifier = Modifier, widthPx: 
         T(title, 12, C.Dim, maxLines = 3, align = TextAlign.Center, modifier = Modifier.padding(8.dp))
         if (url != null) {
             AsyncImage(
-                model = remember(url) { ImageRequest.Builder(ctx).data(url).size(widthPx, heightPx).crossfade(120).build() },
+                model = remember(url) { ImageRequest.Builder(ctx).data(url).size(widthPx, heightPx).crossfade(false).build() },
                 contentDescription = title,
                 contentScale = if (crop) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
@@ -312,7 +312,7 @@ fun PosterCard(
 ) {
     TvBox(onClick, (if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).padding(4.dp), focusRequester, focusKey, onFocused, onLongClick) { f ->
         val scale by animateFloatAsState(if (f) 1.07f else 1f, tween(140), label = "scale")
-        Column(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+        Column(Modifier.graphicsLayer { scaleX = scale; scaleY = scale; clip = false }) {
             val shape = RoundedCornerShape(10.dp)
             Box(
                 Modifier

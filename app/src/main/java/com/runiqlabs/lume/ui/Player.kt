@@ -53,7 +53,10 @@ import java.util.Locale
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun buildPlayer(ctx: Context): ExoPlayer {
     val http = OkHttpDataSource.Factory(Http.client).setUserAgent(Http.UA)
-    val sources = DefaultMediaSourceFactory(ctx).setDataSourceFactory(http)
+    val extractors = androidx.media3.extractor.DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+        .setConstantBitrateSeekingAlwaysEnabled(true)
+    val sources = DefaultMediaSourceFactory(http, extractors)
     // Buffer pensado para o Mi Box: começa rápido e segura bem a internet oscilando
     val load = DefaultLoadControl.Builder()
         .setBufferDurationsMs(20_000, 60_000, 1_200, 2_500)
@@ -109,6 +112,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
     var skipped by remember { mutableStateOf(false) }
     var bufferingSince by remember { mutableLongStateOf(0L) }
     var bufferHint by remember { mutableStateOf<String?>(null) }
+    var resumeAt by remember { mutableLongStateOf(0L) }   // último ponto bom (ou destino do avanço)
     var tracksTick by remember { mutableIntStateOf(0) }
     var subSize by remember { mutableIntStateOf(Prefs.subSize) }
     var subBg by remember { mutableStateOf(Prefs.subBg) }
@@ -154,6 +158,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         nextUp = null
         recsOpen = false; recsAsked = false; recs = emptyList()
         skipped = false; showSkip = false
+        resumeAt = items[index].startAt
         load(items[index].startAt)
         touch()
     }
@@ -200,8 +205,9 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                 } else {
                     if (retries > 5) { status = "Não consegui carregar. Verifique a internet e tente de novo."; return }
                     status = "Reconectando…"
-                    val at = player.currentPosition
-                    scope.launch { delay(1500L * retries); load(at) }
+                    // volta exatamente onde você estava (ou para onde quis avançar), nunca para o começo
+                    val at = maxOf(player.currentPosition, resumeAt)
+                    scope.launch { delay(1200L * retries); load(at) }
                 }
             }
         }
@@ -218,6 +224,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         var tick = 0
         while (true) {
             position = player.currentPosition
+            if (player.isPlaying && position > 0 && pendingSeek == null) resumeAt = position
             duration = player.duration.takeIf { it > 0 && it != MC.TIME_UNSET } ?: 0L
             if (overlay && pendingSeek == null && playing && System.currentTimeMillis() - lastTouch > 4000) overlay = false
             // Créditos finais de um filme: prepara e mostra "Você pode gostar"
@@ -273,7 +280,11 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
         val target = pendingSeek ?: return@LaunchedEffect
         delay(650)
         learnIntro(player.currentPosition, target)
-        player.seekTo(target)
+        resumeAt = target
+        if (!player.isCurrentMediaItemSeekable) {
+            // servidor não deixa pular direto: reabre o vídeo já no ponto escolhido
+            load(target)
+        } else player.seekTo(target)
         position = target
         pendingSeek = null
     }
@@ -333,7 +344,12 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.Spacebar -> {
                         if (showSkip) skipIntro()
                         else if (nextUp != null) countdown = 0
-                        else if (pendingSeek != null) { player.seekTo(pendingSeek!!); pendingSeek = null }
+                        else if (pendingSeek != null) {
+                            val t = pendingSeek!!
+                            resumeAt = t
+                            if (player.isCurrentMediaItemSeekable) player.seekTo(t) else load(t)
+                            pendingSeek = null
+                        }
                         else if (player.isPlaying) player.pause() else player.play()
                         touch(); true
                     }

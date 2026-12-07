@@ -98,7 +98,7 @@ private fun StartTab(lib: Lib, nav: Nav) {
     }
 
     LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item(key = "hero") { HeroCarousel(lib, nav) }
+        item(key = "hero") { HeroCarousel(lib, nav, onFocus = { scope.launch { listState.animateScrollToItem(0) } }) }
         if (cont.isNotEmpty()) item(key = "cont") { Column {
             ShelfTitle("Continue assistindo", "de onde você parou")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -265,7 +265,7 @@ private fun SeriesRow(list: List<Series>, nav: Nav, keyPrefix: String) {
 
 /** Destaque do topo: lançamentos passando sozinhos, com capa, nota e resumo. */
 @Composable
-private fun HeroCarousel(lib: Lib, nav: Nav) {
+private fun HeroCarousel(lib: Lib, nav: Nav, onFocus: () -> Unit) {
     val items = remember(lib) {
         lib.launches.sortedWith(compareByDescending<Movie> { it.year ?: 0 }.thenByDescending { it.added }).take(10)
     }
@@ -315,8 +315,8 @@ private fun HeroCarousel(lib: Lib, nav: Nav) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Pill("Assistir", onClick = {
                     nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", m.id, m.ext, m.title, poster = poster)))))
-                }, primary = true, focusRequester = first, icon = { PlayIcon(it) }, onFocused = { heroFocused = true }, focusKey = "hero:play")
-                Pill("Detalhes", onClick = { nav.go(Route.MovieDetail(m)) }, onFocused = { heroFocused = true }, focusKey = "hero:info")
+                }, primary = true, focusRequester = first, icon = { PlayIcon(it) }, onFocused = { heroFocused = true; onFocus() }, focusKey = "hero:play")
+                Pill("Detalhes", onClick = { nav.go(Route.MovieDetail(m)) }, onFocused = { heroFocused = true; onFocus() }, focusKey = "hero:info")
                 Spacer(Modifier.width(8.dp))
                 items.forEachIndexed { i, _ ->
                     Box(Modifier.size(if (i == idx) 18.dp else 6.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(if (i == idx) C.Amber else C.Border))
