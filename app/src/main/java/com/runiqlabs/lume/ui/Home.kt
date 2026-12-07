@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package com.runiqlabs.lume.ui
 
 import androidx.compose.foundation.background
@@ -22,6 +24,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.runiqlabs.lume.data.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -33,22 +43,49 @@ private val TABS = listOf("Início", "Filmes", "Séries", "Canais")
 @Composable
 fun HomeScreen(lib: Lib, nav: Nav) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 18.dp)) {
-        TopBar(tab, onTab = { tab = it }, nav)
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.weight(1f)) {
-            when (tab) {
-                0 -> StartTab(lib, nav)
-                1 -> CatalogTab(lib, nav, series = false)
-                2 -> CatalogTab(lib, nav, series = true)
-                else -> ChannelsTab(lib, nav)
+    val tabFr = remember { List(TABS.size) { FocusRequester() } }
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var lastBack by remember { mutableLongStateOf(0L) }
+    var exitHint by remember { mutableStateOf(false) }
+
+    fun focusTab(i: Int) = scope.launch { delay(40); runCatching { tabFr[i].requestFocus() } }
+
+    // Voltar: primeiro volta para o Início; no Início, aperte de novo para sair
+    BackHandler {
+        if (tab != 0) { tab = 0; focusTab(0) }
+        else {
+            val now = System.currentTimeMillis()
+            if (now - lastBack < 2500) (ctx as? android.app.Activity)?.finish()
+            else { lastBack = now; exitHint = true; focusTab(0) }
+        }
+    }
+    LaunchedEffect(exitHint) { if (exitHint) { delay(2500); exitHint = false } }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 18.dp)) {
+            TopBar(tab, onTab = { i -> if (i != tab) { tab = i; focusTab(i) } }, nav, tabFr)
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.weight(1f)) {
+                when (tab) {
+                    0 -> StartTab(lib, nav)
+                    1 -> key("movies") { CatalogTab(lib, nav, series = false) }
+                    2 -> key("series") { CatalogTab(lib, nav, series = true) }
+                    else -> ChannelsTab(lib, nav)
+                }
             }
+        }
+        if (exitHint) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp).clip(RoundedCornerShape(50))
+                    .background(C.Surface2).padding(horizontal = 18.dp, vertical = 10.dp)
+            ) { T("Aperte voltar de novo para sair", 14, C.Text) }
         }
     }
 }
 
 @Composable
-private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav) {
+private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav, tabFr: List<FocusRequester>) {
     var clock by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         val f = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -60,7 +97,7 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav) {
         T("Lume", 20, weight = FontWeight.SemiBold)
         Spacer(Modifier.width(18.dp))
         TABS.forEachIndexed { i, label ->
-            Pill(label, onClick = { onTab(i) }, selected = tab == i, focusKey = "tab:$i")
+            Pill(label, onClick = { onTab(i) }, selected = tab == i, focusRequester = tabFr[i])
         }
         Spacer(Modifier.weight(1f))
         if (lib.refreshing) {
@@ -222,7 +259,7 @@ fun MovieCardAt(m: Movie, keyPrefix: String, width: androidx.compose.ui.unit.Dp?
     PosterCard(
         m.title, img, m.lang, m.year?.toString(), width, focusKey = "$keyPrefix:${m.id}", onFocused = onFocused, focusRequester = fr,
         onLongClick = { fr -> ItemMenu.open(m.title, movieMenu(m, img, open), fr) },
-        rating = m.ratingText,
+        rating = m.ratingText ?: Tmdb.cachedRating("movie", m.tmdbId, m.title, m.year, m.sortKey).takeIf { img != null },
     ) { open(Route.MovieDetail(m)) }
 }
 
@@ -237,7 +274,7 @@ fun SeriesCardAt(s: Series, keyPrefix: String, width: androidx.compose.ui.unit.D
     PosterCard(
         s.title, img, s.lang, s.year?.toString(), width, focusKey = "$keyPrefix:${s.id}", focusRequester = fr,
         onLongClick = { fr -> ItemMenu.open(s.title, seriesMenu(s, img, open), fr) },
-        rating = s.ratingText,
+        rating = s.ratingText ?: Tmdb.cachedRating("tv", s.tmdbId, s.title, s.year, s.sortKey).takeIf { img != null },
     ) { open(Route.SeriesDetail(s)) }
 }
 
@@ -272,6 +309,7 @@ private fun HeroCarousel(lib: Lib, nav: Nav, onFocus: () -> Unit) {
     if (items.isEmpty()) return
     var idx by rememberSaveable { mutableIntStateOf(0) }
     var heroFocused by remember { mutableStateOf(false) }
+    var focusedBtn by remember { mutableIntStateOf(-1) }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         if (FocusMemory.pending == null) { delay(150); runCatching { first.requestFocus() } }
@@ -312,11 +350,23 @@ private fun HeroCarousel(lib: Lib, nav: Nav, onFocus: () -> Unit) {
                 T(plot, 13, C.Text.copy(alpha = 0.8f), maxLines = 3)
             }
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.onPreviewKeyEvent { e ->
+                    if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when {
+                        // ▶ no "Detalhes" passa para o próximo lançamento; ◀ no "Assistir" volta
+                        e.key == Key.DirectionRight && focusedBtn == 1 -> { idx = (idx + 1) % items.size; true }
+                        e.key == Key.DirectionLeft && focusedBtn == 0 -> { idx = (idx - 1 + items.size) % items.size; true }
+                        else -> false
+                    }
+                },
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Pill("Assistir", onClick = {
                     nav.go(Route.Play(PlayRequest(listOf(PlayItem("movie", m.id, m.ext, m.title, poster = poster)))))
-                }, primary = true, focusRequester = first, icon = { PlayIcon(it) }, onFocused = { heroFocused = true; onFocus() }, focusKey = "hero:play")
-                Pill("Detalhes", onClick = { nav.go(Route.MovieDetail(m)) }, onFocused = { heroFocused = true; onFocus() }, focusKey = "hero:info")
+                }, primary = true, focusRequester = first, icon = { PlayIcon(it) }, onFocused = { heroFocused = true; focusedBtn = 0; onFocus() }, focusKey = "hero:play")
+                Pill("Detalhes", onClick = { nav.go(Route.MovieDetail(m)) }, onFocused = { heroFocused = true; focusedBtn = 1; onFocus() }, focusKey = "hero:info")
+                T("‹ ›", 16, C.Dim, FontWeight.Bold)
                 Spacer(Modifier.width(8.dp))
                 items.forEachIndexed { i, _ ->
                     Box(Modifier.size(if (i == idx) 18.dp else 6.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(if (i == idx) C.Amber else C.Border))
@@ -370,7 +420,7 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
     }
 
     Row(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.width(210.dp).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.width(210.dp).fillMaxHeight().focusRestorer(), contentPadding = PaddingValues(bottom = 24.dp)) {
             items(sections, key = { it.id }) { s ->
                 SideItem(s.label, s.count, s.id == selected, onFocused = { pending = s.id }, onClick = { selected = s.id })
             }
@@ -404,7 +454,7 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
                         }
                     }
                     if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar numa série para ela aparecer aqui." else "Nada por aqui.")
-                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {
+                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, modifier = Modifier.focusRestorer(), contentPadding = PaddingValues(bottom = 32.dp)) {
                         items(list, key = { it.id }) { SeriesCard(it, nav, "grid:s:$selected", null) }
                     }
                 } else {
@@ -420,7 +470,7 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
                         else base.sortedWith(compareByDescending<Movie> { it.year ?: 0 }.thenByDescending { it.added })
                     }
                     if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar num filme para ele aparecer aqui." else "Nada por aqui.")
-                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {
+                    LazyVerticalGrid(GridCells.Fixed(6), state = gridState, modifier = Modifier.focusRestorer(), contentPadding = PaddingValues(bottom = 32.dp)) {
                         items(list, key = { it.id }) { MovieCard(it, nav, "grid:m:$selected", null) }
                     }
                 }
@@ -450,14 +500,14 @@ private fun ChannelsTab(lib: Lib, nav: Nav) {
         if (selected == "all") lib.channels else lib.channelsByCat[selected.removePrefix("c:")].orEmpty()
     }
     Row(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.width(210.dp).fillMaxHeight(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.width(210.dp).fillMaxHeight().focusRestorer(), contentPadding = PaddingValues(bottom = 24.dp)) {
             items(sections, key = { it.id }) { s ->
                 SideItem(s.label, s.count, s.id == selected, onFocused = { pending = s.id }, onClick = { selected = s.id })
             }
         }
         Spacer(Modifier.width(16.dp))
         key(selected) {
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 32.dp)) {
+            LazyColumn(Modifier.weight(1f).focusRestorer(), contentPadding = PaddingValues(bottom = 32.dp)) {
                 items(list.size, key = { list[it].id }) { i ->
                     val ch = list[i]
                     TvBox(onClick = {

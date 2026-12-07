@@ -148,7 +148,7 @@ fun LumeApp() {
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val TvScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
     override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float> =
-        androidx.compose.animation.core.tween(durationMillis = 160, easing = androidx.compose.animation.core.LinearOutSlowInEasing)
+        androidx.compose.animation.core.tween(durationMillis = 280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
 
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val pad = (containerSize * 0.12f).coerceAtMost(90f * 2.5f)

@@ -46,18 +46,23 @@ object Tmdb {
         if (tmdbId != null) "$kind:$tmdbId" else "$kind:${norm ?: Catalog.norm(title)}:${year ?: ""}"
 
     /** null = ainda não sei; "" = não tem; senão a URL da capa. */
+    // valor guardado: "caminho_da_capa|nota"
     fun cached(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null): String? =
-        cache[cacheKey(kind, tmdbId, title, year, norm)]?.let { if (it.isEmpty()) "" else img(it) }
+        cache[cacheKey(kind, tmdbId, title, year, norm)]?.substringBefore('|')?.let { if (it.isEmpty()) "" else img(it) }
+
+    fun cachedRating(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null): String? =
+        cache[cacheKey(kind, tmdbId, title, year, norm)]?.substringAfter('|', "")?.takeIf { it.isNotBlank() }
 
     suspend fun poster(kind: String, tmdbId: String?, title: String, year: Int?, norm: String? = null): String? {
         if (!enabled) return null
         val k = cacheKey(kind, tmdbId, title, year, norm)
-        cache[k]?.let { return if (it.isEmpty()) null else img(it) }
+        cache[k]?.substringBefore('|')?.let { return if (it.isEmpty()) null else img(it) }
         return sem.withPermit {
-            cache[k]?.let { return@withPermit if (it.isEmpty()) null else img(it) }
+            cache[k]?.substringBefore('|')?.let { return@withPermit if (it.isEmpty()) null else img(it) }
             val o = runCatching { find(kind, tmdbId, title, year) }.getOrElse { return@withPermit null }
             val path = o?.s("poster_path") ?: ""
-            cache[k] = path
+            val rating = o?.s("vote_average")?.toDoubleOrNull()?.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: ""
+            cache[k] = "$path|$rating"
             save()
             if (path.isEmpty()) null else img(path)
         }

@@ -38,7 +38,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Código otimizado: app mais leve e rolagem mais lisa no Mi Box
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (keyFile.exists()) signingConfig = signingConfigs.getByName("lume")
         }
     }
