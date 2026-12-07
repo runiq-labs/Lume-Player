@@ -51,6 +51,16 @@ object Prefs {
         get() = sp.getBoolean("liveTs", false)
         set(v) = sp.edit().putBoolean("liveTs", v).apply()
 
+    // Áudio e legendas: o app lembra a última escolha
+    var audioLang: String get() = str("audioLang"); set(v) = put("audioLang", v)
+    var subLang: String get() = str("subLang"); set(v) = put("subLang", v)   // "" = só forçadas
+    var subSize: Int
+        get() = sp.getInt("subSize", 1)
+        set(v) = sp.edit().putInt("subSize", v).apply()
+    var subBg: Boolean
+        get() = sp.getBoolean("subBg", true)
+        set(v) = sp.edit().putBoolean("subBg", v).apply()
+
     val loggedIn get() = server.isNotBlank() && user.isNotBlank() && pass.isNotBlank()
 
     fun logout() {

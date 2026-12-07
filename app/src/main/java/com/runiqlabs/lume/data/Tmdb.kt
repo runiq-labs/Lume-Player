@@ -74,6 +74,39 @@ object Tmdb {
         )
     }
 
+    data class Ref(val kind: String, val id: String, val title: String, val year: Int?)
+
+    private fun ref(kind: String, o: JsonObject): Ref? {
+        val id = o.s("id") ?: return null
+        val title = o.s("title") ?: o.s("name") ?: return null
+        val year = (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()
+        return Ref(kind, id, title, year)
+    }
+
+    /** Continuação da saga primeiro, depois recomendados e parecidos. */
+    suspend fun related(kind: String, tmdbId: String?, title: String, year: Int?): List<Ref> {
+        if (!enabled) return emptyList()
+        return runCatching {
+            val base = find(kind, tmdbId, title, year) ?: return emptyList()
+            val id = base.s("id") ?: return emptyList()
+            val det = get("$API/$kind/$id?api_key=$key&language=pt-BR&append_to_response=recommendations,similar") ?: return emptyList()
+            val out = ArrayList<Ref>()
+            if (kind == "movie") {
+                det["belongs_to_collection"].obj()?.s("id")?.let { cid ->
+                    val parts = get("$API/collection/$cid?api_key=$key&language=pt-BR")?.get("parts").arr()
+                        ?.mapNotNull { it.obj()?.let { o -> ref("movie", o) } }
+                        ?.sortedBy { it.year ?: 9999 }.orEmpty()
+                    val i = parts.indexOfFirst { it.id == id }
+                    // primeiro o que vem depois deste filme, depois os anteriores
+                    out += if (i >= 0) parts.drop(i + 1) + parts.take(i) else parts.filter { it.id != id }
+                }
+            }
+            det["recommendations"].obj()?.get("results").arr()?.mapNotNull { it.obj()?.let { o -> ref(kind, o) } }?.let { out += it }
+            det["similar"].obj()?.get("results").arr()?.mapNotNull { it.obj()?.let { o -> ref(kind, o) } }?.let { out += it }
+            out.filter { it.id != id }.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
+
     private suspend fun get(url: String): JsonObject? = withContext(Dispatchers.IO) {
         Http.client.newCall(Http.request(url)).execute().use { r ->
             if (r.code == 401) { broken = true; throw IOException("chave TMDB inválida") }

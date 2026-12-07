@@ -80,6 +80,15 @@ private fun StartTab(lib: Lib, nav: Nav) {
     val favs = store.favs
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // último filme que você viu até o fim
+    val because = remember(store) {
+        store.progress.filter { it.kind == "movie" && it.finished && it.duration > 1 }.maxByOrNull { it.updatedAt }
+            ?.let { Library.movie(it.streamId) }
+    }
+    var becauseRecs by remember { mutableStateOf<List<Rec>>(emptyList()) }
+    LaunchedEffect(because?.id) {
+        becauseRecs = if (because != null) Recs.forMovie(lib, because).take(16) else emptyList()
+    }
 
     LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 32.dp)) {
         item(key = "hero") { Hero(cont.firstOrNull(), lib.launches.firstOrNull(), nav) }
@@ -93,6 +102,22 @@ private fun StartTab(lib: Lib, nav: Nav) {
                         sub = if (p.kind == "episode") (if (p.finished) "Próximo episódio" else "T${p.season} · E${p.episode}") else fmtLeft(p.position, p.duration),
                         progress = if (p.finished) null else p.fraction,
                         focusKey = "cont:${p.group}",
+                        onLongClick = { fr ->
+                            val show = p.seriesId?.let { Library.series(it) }
+                            val movie = if (p.kind == "movie") Library.movie(p.streamId) else null
+                            val title = show?.title ?: p.title
+                            ItemMenu.open(title, buildList {
+                                add(MenuOption("Remover do Continue assistindo") { Store.hideFromContinue(p.group) })
+                                if (show != null) {
+                                    add(MenuOption("Ver episódios") { nav.go(Route.SeriesDetail(show)) })
+                                    add(MenuOption(if (Store.isFav(show.key)) "Remover dos favoritos" else "Adicionar aos favoritos") { Store.toggleFav(Fav(show.key, "series", show.id, show.title, p.poster)) })
+                                } else if (movie != null) {
+                                    add(MenuOption("Ver detalhes") { nav.go(Route.MovieDetail(movie)) })
+                                    add(MenuOption(if (Store.isFav(movie.key)) "Remover dos favoritos" else "Adicionar aos favoritos") { Store.toggleFav(Fav(movie.key, "movie", movie.id, movie.title, p.poster)) })
+                                    add(MenuOption("Marcar como visto") { Store.markMovieWatched(movie.id, movie.ext, movie.title, p.poster) })
+                                }
+                            }, fr)
+                        },
                         onClick = { scope.launch { resume(p, nav) } },
                     )
                 }
@@ -101,6 +126,12 @@ private fun StartTab(lib: Lib, nav: Nav) {
         if (lib.launches.isNotEmpty()) item(key = "launch") { Column {
             ShelfTitle("Lançamentos", "filmes de ${Catalog.currentYear}")
             MovieRow(lib.launches.take(40), nav, "home:launch")
+        } }
+        if (because != null && becauseRecs.isNotEmpty()) item(key = "because") { Column {
+            ShelfTitle("Porque você assistiu ${because.title}", null)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(becauseRecs, key = { it.key }) { r -> RecCard(r, "because") { nav.go(it) } }
+            }
         } }
         if (favs.isNotEmpty()) item(key = "favs") { Column {
             ShelfTitle("Meus favoritos", null)
@@ -152,19 +183,60 @@ private fun ShelfTitle(title: String, sub: String?) {
     }
 }
 
-@Composable
-fun MovieCard(m: Movie, nav: Nav, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp, onFocused: (() -> Unit)? = null) {
-    val img = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon)
-    PosterCard(m.title, img, m.lang, m.year?.toString(), width, focusKey = "$keyPrefix:${m.id}", onFocused = onFocused) {
-        nav.go(Route.MovieDetail(m))
+fun movieMenu(m: Movie, poster: String?, open: (Route) -> Unit): List<MenuOption> {
+    val fav = Store.isFav(m.key)
+    val prog = Store.progress(m.key)
+    return buildList {
+        add(MenuOption("Ver detalhes") { open(Route.MovieDetail(m)) })
+        add(MenuOption(if (fav) "Remover dos favoritos" else "Adicionar aos favoritos") { Store.toggleFav(Fav(m.key, "movie", m.id, m.title, poster)) })
+        if (prog != null && !prog.finished) add(MenuOption("Remover do Continue assistindo") { Store.hideFromContinue(m.key) })
+        if (prog?.finished != true) add(MenuOption("Marcar como visto") { Store.markMovieWatched(m.id, m.ext, m.title, poster) })
+    }
+}
+
+fun seriesMenu(s: Series, poster: String?, open: (Route) -> Unit): List<MenuOption> {
+    val fav = Store.isFav(s.key)
+    val inContinue = Store.continueList().any { it.group == s.key }
+    return buildList {
+        add(MenuOption("Ver episódios") { open(Route.SeriesDetail(s)) })
+        add(MenuOption(if (fav) "Remover dos favoritos" else "Adicionar aos favoritos") { Store.toggleFav(Fav(s.key, "series", s.id, s.title, poster)) })
+        if (inContinue) add(MenuOption("Remover do Continue assistindo") { Store.hideFromContinue(s.key) })
     }
 }
 
 @Composable
+fun MovieCard(m: Movie, nav: Nav, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp, onFocused: (() -> Unit)? = null) {
+    MovieCardAt(m, keyPrefix, width, onFocused) { nav.go(it) }
+}
+
+@Composable
+fun MovieCardAt(m: Movie, keyPrefix: String, width: androidx.compose.ui.unit.Dp?, onFocused: (() -> Unit)? = null, fr: FocusRequester? = null, open: (Route) -> Unit) {
+    val img = rememberPoster("movie", m.tmdbId, m.title, m.year, m.icon)
+    PosterCard(
+        m.title, img, m.lang, m.year?.toString(), width, focusKey = "$keyPrefix:${m.id}", onFocused = onFocused, focusRequester = fr,
+        onLongClick = { fr -> ItemMenu.open(m.title, movieMenu(m, img, open), fr) },
+    ) { open(Route.MovieDetail(m)) }
+}
+
+@Composable
 fun SeriesCard(s: Series, nav: Nav, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp) {
+    SeriesCardAt(s, keyPrefix, width) { nav.go(it) }
+}
+
+@Composable
+fun SeriesCardAt(s: Series, keyPrefix: String, width: androidx.compose.ui.unit.Dp?, fr: FocusRequester? = null, open: (Route) -> Unit) {
     val img = rememberPoster("tv", s.tmdbId, s.title, s.year, s.cover)
-    PosterCard(s.title, img, s.lang, s.year?.toString(), width, focusKey = "$keyPrefix:${s.id}") {
-        nav.go(Route.SeriesDetail(s))
+    PosterCard(
+        s.title, img, s.lang, s.year?.toString(), width, focusKey = "$keyPrefix:${s.id}", focusRequester = fr,
+        onLongClick = { fr -> ItemMenu.open(s.title, seriesMenu(s, img, open), fr) },
+    ) { open(Route.SeriesDetail(s)) }
+}
+
+@Composable
+fun RecCard(r: Rec, keyPrefix: String, width: androidx.compose.ui.unit.Dp? = 112.dp, fr: FocusRequester? = null, open: (Route) -> Unit) {
+    when (r) {
+        is Rec.M -> MovieCardAt(r.movie, keyPrefix, width, fr = fr, open = open)
+        is Rec.S -> SeriesCardAt(r.series, keyPrefix, width, fr, open)
     }
 }
 
@@ -292,8 +364,8 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
                 T(sec.label, 20, weight = FontWeight.SemiBold)
                 T("${sec.count}", 13, C.Dim)
                 Spacer(Modifier.weight(1f))
-                Pill("Mais novos", onClick = { az = false }, selected = !az)
-                Pill("A-Z", onClick = { az = true }, selected = az)
+                Pill("Lançamento", onClick = { az = false }, selected = !az)
+                Pill("Por nome", onClick = { az = true }, selected = az)
             }
             Spacer(Modifier.height(8.dp))
             key(selected, az) {
@@ -307,7 +379,11 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
                             selected.startsWith("y") -> lib.seriesByYear[selected.drop(1).toIntOrNull()].orEmpty()
                             else -> lib.seriesByCat[selected.removePrefix("c:")].orEmpty()
                         }
-                        if (az) base.sortedBy { it.sortKey } else base
+                        when {
+                            az -> base.sortedBy { it.sortKey }
+                            selected == "new" -> base
+                            else -> base.sortedWith(compareByDescending<Series> { it.year ?: 0 }.thenByDescending { it.updated })
+                        }
                     }
                     if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar numa série para ela aparecer aqui." else "Nada por aqui.")
                     LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {
@@ -322,7 +398,8 @@ private fun CatalogTab(lib: Lib, nav: Nav, series: Boolean) {
                             selected.startsWith("y") -> lib.moviesByYear[selected.drop(1).toIntOrNull()].orEmpty()
                             else -> lib.moviesByCat[selected.removePrefix("c:")].orEmpty()
                         }
-                        if (az) base.sortedBy { it.sortKey } else base
+                        if (az) base.sortedBy { it.sortKey }
+                        else base.sortedWith(compareByDescending<Movie> { it.year ?: 0 }.thenByDescending { it.added })
                     }
                     if (list.isEmpty()) EmptyNote(if (selected == "fav") "Aperte ★ Favoritar num filme para ele aparecer aqui." else "Nada por aqui.")
                     LazyVerticalGrid(GridCells.Fixed(6), state = gridState, contentPadding = PaddingValues(bottom = 32.dp)) {

@@ -16,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -98,7 +100,7 @@ fun LumeApp() {
                         is Route.Home -> HomeScreen(lib, nav)
                         is Route.MovieDetail -> MovieDetailScreen(top.movie, nav)
                         is Route.SeriesDetail -> SeriesDetailScreen(top.series, top.focusEpisode, nav)
-                        is Route.Play -> PlayerScreen(top.req, onExit = { nav.back() })
+                        is Route.Play -> PlayerScreen(top.req, onExit = { nav.back() }, onOpen = { nav.replaceTop(it) })
                         is Route.Search -> SearchScreen(lib, nav)
                         is Route.Settings -> SettingsScreen(
                             nav,
@@ -112,7 +114,47 @@ fun LumeApp() {
                 }
             }
         }
+        ItemMenuOverlay()
         update?.let { info -> UpdateDialog(info, onClose = { update = null }) }
+    }
+}
+
+// ---------------- Menu de segurar OK ----------------
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+fun ItemMenuOverlay() {
+    val req = ItemMenu.current
+    LaunchedEffect(req) {
+        if (req == null) {
+            val r = ItemMenu.restore ?: return@LaunchedEffect
+            delay(60)
+            runCatching { r.requestFocus() }
+            ItemMenu.restore = null
+        }
+    }
+    if (req == null) return
+    val first = remember(req) { FocusRequester() }
+    LaunchedEffect(req) { delay(60); runCatching { first.requestFocus() } }
+    BackHandler { ItemMenu.close() }
+    Box(Modifier.fillMaxSize().background(C.Scrim), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.width(360.dp).clip(RoundedCornerShape(18.dp)).background(C.Surface)
+                .border(1.dp, C.Border, RoundedCornerShape(18.dp)).padding(20.dp)
+                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            T(req.title, 18, weight = FontWeight.SemiBold, maxLines = 2)
+            Spacer(Modifier.height(4.dp))
+            req.options.forEachIndexed { i, opt ->
+                TvBox(onClick = { ItemMenu.close(); opt.action() }, Modifier.fillMaxWidth(), if (i == 0) first else null) { f ->
+                    Box(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(if (f) C.Amber else C.Surface2).padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) { T(opt.label, 15, if (f) C.Bg else C.Text, if (f) FontWeight.SemiBold else FontWeight.Normal) }
+                }
+            }
+        }
     }
 }
 

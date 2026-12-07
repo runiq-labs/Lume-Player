@@ -35,7 +35,11 @@ data class Progress(
 data class Fav(val key: String, val kind: String, val id: String, val title: String, val poster: String? = null)
 
 @Serializable
-data class StoreData(val progress: List<Progress> = emptyList(), val favs: List<Fav> = emptyList())
+data class StoreData(
+    val progress: List<Progress> = emptyList(),
+    val favs: List<Fav> = emptyList(),
+    val hidden: List<String> = emptyList(),   // grupos tirados do Continue assistindo
+)
 
 /** Guarda no aparelho: onde você parou e seus favoritos. */
 object Store {
@@ -67,8 +71,18 @@ object Store {
 
     fun putProgress(p: Progress) {
         val list = data.value.progress.filter { it.key != p.key }
-        data.value = data.value.copy(progress = (listOf(p) + list).take(400))
+        data.value = data.value.copy(progress = (listOf(p) + list).take(400), hidden = data.value.hidden - p.group)
         save()
+    }
+
+    /** Tira do Continue assistindo sem apagar o que já foi visto. */
+    fun hideFromContinue(group: String) {
+        data.value = data.value.copy(hidden = (data.value.hidden - group) + group)
+        save()
+    }
+
+    fun markMovieWatched(id: String, ext: String, title: String, poster: String?) {
+        putProgress(Progress("m:$id", "m:$id", "movie", id, ext, title, "", poster, 1, 1, System.currentTimeMillis()))
     }
 
     fun removeGroup(group: String) {
@@ -77,13 +91,13 @@ object Store {
     }
 
     fun clearProgress() {
-        data.value = data.value.copy(progress = emptyList())
+        data.value = data.value.copy(progress = emptyList(), hidden = emptyList())
         save()
     }
 
     /** Uma entrada por filme ou série, a mais recente primeiro. */
     fun continueList(d: StoreData = data.value): List<Progress> =
-        d.progress.groupBy { it.group }
+        d.progress.filter { it.group !in d.hidden }.groupBy { it.group }
             .map { (_, v) -> v.maxBy { it.updatedAt } }
             .filter { (it.kind == "episode") || (!it.finished && it.position >= 30_000) }
             .sortedByDescending { it.updatedAt }

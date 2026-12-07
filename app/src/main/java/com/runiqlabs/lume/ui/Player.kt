@@ -36,6 +36,13 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.SubtitleView
+import androidx.media3.common.Format
+import androidx.media3.common.TrackSelectionOverride
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import com.runiqlabs.lume.data.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,16 +69,20 @@ private fun buildPlayer(ctx: Context): ExoPlayer {
         .setSeekForwardIncrementMs(10_000)
         .build().apply {
             setSeekParameters(SeekParameters.CLOSEST_SYNC) // pula para o quadro-chave mais próximo: avanço instantâneo
+            // Áudio: o último idioma escolhido (padrão português).
+            // Legenda: só a escolhida; sem escolha, liga sozinha a "forçada" (cenas em outra língua).
+            val sub = Prefs.subLang
             trackSelectionParameters = trackSelectionParameters.buildUpon()
-                .setPreferredAudioLanguage("pt")
-                .setPreferredTextLanguage("pt")
+                .setPreferredAudioLanguage(Prefs.audioLang.ifBlank { "pt" })
+                .setPreferredTextLanguage(if (sub.isBlank() || sub == "off") null else sub)
+                .setSelectUndeterminedTextLanguage(false)
                 .build()
         }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
+fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = remember { buildPlayer(ctx) }
@@ -93,6 +104,14 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
     var nextUp by remember { mutableStateOf<PlayItem?>(null) }
     var countdown by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
+    var panel by remember { mutableStateOf(false) }
+    var tracksTick by remember { mutableIntStateOf(0) }
+    var subSize by remember { mutableIntStateOf(Prefs.subSize) }
+    var subBg by remember { mutableStateOf(Prefs.subBg) }
+    var recs by remember { mutableStateOf<List<Rec>>(emptyList()) }
+    var recsOpen by remember { mutableStateOf(false) }
+    var recsAsked by remember { mutableStateOf(false) }
+    val lib by Library.state.collectAsState()
 
     fun touch() { overlay = true; lastTouch = System.currentTimeMillis() }
 
@@ -129,6 +148,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
     LaunchedEffect(index, useTs) {
         retries = 0
         nextUp = null
+        recsOpen = false; recsAsked = false; recs = emptyList()
         load(items[index].startAt)
         touch()
     }
@@ -153,11 +173,15 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
                                 countdown = 8
                             } else onExit()
                         }
-                    } else if (cur.kind == "movie") onExit()
+                    } else if (cur.kind == "movie") {
+                        if (recs.isNotEmpty()) recsOpen = true else onExit()
+                    }
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) { tracksTick++ }
 
             override fun onPlayerError(error: PlaybackException) {
                 retries++
@@ -191,6 +215,16 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
             position = player.currentPosition
             duration = player.duration.takeIf { it > 0 && it != MC.TIME_UNSET } ?: 0L
             if (overlay && pendingSeek == null && playing && System.currentTimeMillis() - lastTouch > 4000) overlay = false
+            // Créditos finais de um filme: prepara e mostra "Você pode gostar"
+            val cur = items[index]
+            if (cur.kind == "movie" && duration > 20 * 60_000L && !recsAsked && position > duration - maxOf(120_000L, duration / 25)) {
+                recsAsked = true
+                val m = Library.movie(cur.streamId)
+                if (m != null) scope.launch {
+                    recs = Recs.forMovie(lib, m)
+                    if (recs.isNotEmpty()) recsOpen = true
+                }
+            }
             if (++tick % 20 == 0) saveProgress()
             delay(500)
         }
@@ -219,7 +253,9 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
 
     LaunchedEffect(Unit) { delay(50); runCatching { focus.requestFocus() } }
     BackHandler {
-        if (nextUp != null) { nextUp = null; onExit() }
+        if (panel) { panel = false; runCatching { focus.requestFocus() } }
+        else if (recsOpen) { recsOpen = false; runCatching { focus.requestFocus() } }
+        else if (nextUp != null) { nextUp = null; onExit() }
         else if (pendingSeek != null) pendingSeek = null
         else onExit()
     }
@@ -242,6 +278,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
             .background(Color.Black)
             .focusRequester(focus)
             .onPreviewKeyEvent { e ->
+                if (panel || recsOpen) return@onPreviewKeyEvent false
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val repeat = e.nativeKeyEvent.repeatCount
                 val step = when {
@@ -253,7 +290,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
                     Key.DirectionRight, Key.MediaFastForward -> { if (live) touch() else seekBy(step); true }
                     Key.DirectionLeft, Key.MediaRewind -> { if (live) touch() else seekBy(-step); true }
                     Key.DirectionUp, Key.ChannelUp -> { if (live) zap(-1) else touch(); true }
-                    Key.DirectionDown, Key.ChannelDown -> { if (live) zap(1) else touch(); true }
+                    Key.DirectionDown, Key.ChannelDown -> { if (live) zap(1) else { panel = true; overlay = false }; true }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause, Key.Spacebar -> {
                         if (nextUp != null) countdown = 0
                         else if (pendingSeek != null) { player.seekTo(pendingSeek!!); pendingSeek = null }
@@ -279,6 +316,7 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
                     this.player = player
                 }
             },
+            update = { v -> applySubtitleStyle(v, subSize, subBg) },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -294,6 +332,18 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit) {
 
         if (overlay || pendingSeek != null) {
             Overlay(item, live, position, duration, pendingSeek, playing, if (live) "${index + 1}/${items.size}" else null)
+        }
+
+        if (panel) {
+            TrackPanel(
+                player, tracksTick, subSize, subBg,
+                onSize = { subSize = it; Prefs.subSize = it },
+                onBg = { subBg = it; Prefs.subBg = it },
+            )
+        }
+
+        if (recsOpen && recs.isNotEmpty()) {
+            RecsPanel(recs, open = { r -> saveProgress(); onOpen(r) })
         }
 
         nextUp?.let { n ->
@@ -361,10 +411,170 @@ private fun BoxScope.Overlay(item: PlayItem, live: Boolean, position: Long, dura
                     T("  (${if (diff >= 0) "+" else "−"}${fmtTime(kotlin.math.abs(diff))})", 13, C.AmberLight)
                 }
                 Spacer(Modifier.weight(1f))
-                T("◀ ▶ 10s · segure para ir mais rápido", 12, C.Dim)
+                T("◀ ▶ 10s · segure para acelerar · ▼ áudio e legendas", 12, C.Dim)
                 Spacer(Modifier.width(16.dp))
                 T(fmtTime(duration), 14, C.Muted)
             }
+        }
+    }
+}
+
+// ---------------- Estilo da legenda ----------------
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun applySubtitleStyle(v: PlayerView, size: Int, bg: Boolean) {
+    val sv = v.subtitleView ?: return
+    val scale = when (size) { 0 -> 0.85f; 2 -> 1.3f; else -> 1.05f }
+    sv.setApplyEmbeddedStyles(false)
+    sv.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * scale)
+    sv.setStyle(
+        CaptionStyleCompat(
+            android.graphics.Color.WHITE,
+            if (bg) 0xB3000000.toInt() else android.graphics.Color.TRANSPARENT,
+            android.graphics.Color.TRANSPARENT,
+            if (bg) CaptionStyleCompat.EDGE_TYPE_NONE else CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            android.graphics.Color.BLACK,
+            null,
+        )
+    )
+}
+
+// ---------------- Painel de áudio e legendas (▼) ----------------
+private data class TrackOpt(val label: String, val selected: Boolean, val pick: () -> Unit)
+
+private val PT_BR = Locale("pt", "BR")
+
+private fun trackName(f: Format, audio: Boolean): String {
+    val lang = f.language?.takeIf { it.isNotBlank() && it != "und" }
+    val langName = lang?.let { Locale.forLanguageTag(it).getDisplayLanguage(PT_BR) }
+        ?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.titlecase(PT_BR) }
+    val label = f.label?.takeIf { it.isNotBlank() }
+    var name = when {
+        label != null && langName != null && !label.contains(langName, true) -> "$langName · $label"
+        label != null -> label
+        langName != null -> langName
+        else -> if (audio) "Faixa de áudio" else "Legenda"
+    }
+    if (audio && f.channelCount >= 6) name += " (5.1)"
+    if (!audio && (f.selectionFlags and MC.SELECTION_FLAG_FORCED) != 0) name += " — só cenas em outra língua"
+    return name
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun BoxScope.TrackPanel(
+    player: ExoPlayer,
+    tick: Int,
+    subSize: Int,
+    subBg: Boolean,
+    onSize: (Int) -> Unit,
+    onBg: (Boolean) -> Unit,
+) {
+    var refresh by remember { mutableIntStateOf(0) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+
+    val (audio, text) = remember(tick, refresh) {
+        val a = ArrayList<TrackOpt>()
+        val t = ArrayList<TrackOpt>()
+        val params = player.trackSelectionParameters
+        val textOff = params.disabledTrackTypes.contains(MC.TRACK_TYPE_TEXT)
+        for (g in player.currentTracks.groups) {
+            for (i in 0 until g.length) {
+                if (!g.isTrackSupported(i)) continue
+                val f = g.getTrackFormat(i)
+                when (g.type) {
+                    MC.TRACK_TYPE_AUDIO -> a += TrackOpt(trackName(f, true), g.isTrackSelected(i)) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                            .build()
+                        Prefs.audioLang = f.language ?: ""
+                        refresh++
+                    }
+                    MC.TRACK_TYPE_TEXT -> t += TrackOpt(trackName(f, false), !textOff && g.isTrackSelected(i)) {
+                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(MC.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, i))
+                            .build()
+                        val forced = (f.selectionFlags and MC.SELECTION_FLAG_FORCED) != 0
+                        Prefs.subLang = if (forced) "" else (f.language ?: "")
+                        refresh++
+                    }
+                }
+            }
+        }
+        val anyText = t.any { it.selected }
+        val off = TrackOpt("Desligada", textOff || !anyText) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(MC.TRACK_TYPE_TEXT, true)
+                .build()
+            Prefs.subLang = "off"
+            refresh++
+        }
+        a to (listOf(off) + t)
+    }
+
+    Row(
+        Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xEB0B0F17))
+            .padding(horizontal = 32.dp, vertical = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(28.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            T("ÁUDIO", 12, C.Amber, FontWeight.Bold)
+            if (audio.isEmpty()) T("Só uma faixa de áudio", 13, C.Dim)
+            LazyColumn(Modifier.heightIn(max = 190.dp)) {
+                itemsIndexed(audio) { i, o -> TrackRow(o, if (i == 0) first else null) }
+            }
+        }
+        Column(Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            T("LEGENDAS", 12, C.Amber, FontWeight.Bold)
+            LazyColumn(Modifier.heightIn(max = 190.dp)) {
+                itemsIndexed(text) { i, o -> TrackRow(o, if (i == 0 && audio.isEmpty()) first else null) }
+            }
+            if (text.size == 1) T("Este vídeo não trouxe legendas", 12, C.Dim)
+        }
+        Column(Modifier.weight(0.9f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            T("TAMANHO DA LEGENDA", 12, C.Amber, FontWeight.Bold)
+            listOf("Pequena", "Média", "Grande").forEachIndexed { i, l -> TrackRow(TrackOpt(l, subSize == i) { onSize(i) }, null) }
+            Spacer(Modifier.height(6.dp))
+            T("FUNDO", 12, C.Amber, FontWeight.Bold)
+            TrackRow(TrackOpt("Com fundo escuro", subBg) { onBg(true) }, null)
+            TrackRow(TrackOpt("Sem fundo", !subBg) { onBg(false) }, null)
+        }
+    }
+}
+
+@Composable
+private fun TrackRow(o: TrackOpt, fr: FocusRequester?) {
+    TvBox(onClick = o.pick, Modifier.fillMaxWidth().padding(vertical = 1.dp), fr) { f ->
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                .background(if (f) C.Amber else Color.Transparent).padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            T(if (o.selected) "✓" else " ", 14, if (f) C.Bg else C.Amber, FontWeight.Bold, modifier = Modifier.width(14.dp))
+            T(o.label, 14, if (f) C.Bg else if (o.selected) C.Text else C.Muted, if (o.selected || f) FontWeight.SemiBold else FontWeight.Normal)
+        }
+    }
+}
+
+// ---------------- Você pode gostar (fim do filme) ----------------
+@Composable
+private fun BoxScope.RecsPanel(recs: List<Rec>, open: (Route) -> Unit) {
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+    Column(
+        Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Color(0xEB0B0F17))
+            .padding(horizontal = 32.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            T("VOCÊ PODE GOSTAR", 13, C.Amber, FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            T("Voltar para ver os créditos", 12, C.Dim)
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(recs, key = { _, r -> r.key }) { i, r -> RecCard(r, "recs", 104.dp, if (i == 0) first else null, open) }
         }
     }
 }

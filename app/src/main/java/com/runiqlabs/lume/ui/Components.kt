@@ -28,6 +28,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -80,7 +85,7 @@ object FocusMemory {
     var pending: String? = null
 }
 
-/** Caixa que o controle remoto consegue selecionar e apertar OK. */
+/** Caixa que o controle remoto consegue selecionar e apertar OK (e segurar OK). */
 @Composable
 fun TvBox(
     onClick: () -> Unit,
@@ -88,12 +93,14 @@ fun TvBox(
     focusRequester: FocusRequester? = null,
     focusKey: String? = null,
     onFocused: (() -> Unit)? = null,
+    onLongClick: ((FocusRequester) -> Unit)? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var longFired by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val fr = focusRequester ?: if (focusKey != null) remember { FocusRequester() } else null
-    if (focusKey != null && fr != null) {
+    val fr = focusRequester ?: remember { FocusRequester() }
+    if (focusKey != null) {
         LaunchedEffect(focusKey) {
             if (FocusMemory.pending == focusKey) {
                 delay(60)
@@ -104,10 +111,23 @@ fun TvBox(
     }
     Box(
         modifier
-            .then(if (fr != null) Modifier.focusRequester(fr) else Modifier)
+            .focusRequester(fr)
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocused?.invoke()
+            }
+            .onPreviewKeyEvent { e ->
+                if (onLongClick == null) return@onPreviewKeyEvent false
+                val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+                if (!ok) return@onPreviewKeyEvent false
+                when (e.type) {
+                    KeyEventType.KeyDown -> if (e.nativeKeyEvent.repeatCount >= 1) {
+                        if (!longFired) { longFired = true; onLongClick(fr) }
+                        true
+                    } else false
+                    KeyEventType.KeyUp -> if (longFired) { longFired = false; true } else false
+                    else -> false
+                }
             }
             .clickable(interactionSource = interaction, indication = null) {
                 if (focusKey != null) FocusMemory.pending = focusKey
@@ -115,6 +135,20 @@ fun TvBox(
             },
         content = { content(focused) },
     )
+}
+
+// ---------- Menu de "segurar OK" ----------
+data class MenuOption(val label: String, val action: () -> Unit)
+data class MenuReq(val title: String, val options: List<MenuOption>, val restore: FocusRequester?)
+
+object ItemMenu {
+    var current by mutableStateOf<MenuReq?>(null)
+    var restore: FocusRequester? = null
+    fun open(title: String, options: List<MenuOption>, restore: FocusRequester?) {
+        this.restore = restore
+        current = MenuReq(title, options, restore)
+    }
+    fun close() { current = null }
 }
 
 @Composable
@@ -261,9 +295,10 @@ fun PosterCard(
     focusKey: String? = null,
     focusRequester: FocusRequester? = null,
     onFocused: (() -> Unit)? = null,
+    onLongClick: ((FocusRequester) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    TvBox(onClick, (if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).padding(4.dp), focusRequester, focusKey, onFocused) { f ->
+    TvBox(onClick, (if (width != null) Modifier.width(width) else Modifier.fillMaxWidth()).padding(4.dp), focusRequester, focusKey, onFocused, onLongClick) { f ->
         val scale by animateFloatAsState(if (f) 1.07f else 1f, tween(140), label = "scale")
         Column(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
             val shape = RoundedCornerShape(10.dp)
