@@ -30,19 +30,38 @@ object Updater {
         return false
     }
 
+    /** Motivo da última falha ao verificar (null = deu certo). */
+    @Volatile var lastError: String? = null
+
     suspend fun check(): Info? = withContext(Dispatchers.IO) {
-        runCatching {
+        lastError = null
+        // 1º caminho: API do GitHub (traz a lista do que mudou)
+        val api = runCatching {
             val url = "https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest"
-            Http.client.newCall(Http.request(url)).execute().use { r ->
-                if (!r.isSuccessful) return@use null
-                val o = LumeJson.parseToJsonElement(r.body?.string() ?: "{}").obj() ?: return@use null
-                val tag = o.s("tag_name") ?: return@use null
+            Http.client.newCall(Http.request(url).newBuilder().header("Accept", "application/vnd.github+json").build()).execute().use { r ->
+                if (!r.isSuccessful) throw IOException("GitHub respondeu ${r.code}")
+                val o = LumeJson.parseToJsonElement(r.body?.string() ?: "{}").obj() ?: throw IOException("resposta vazia")
+                val tag = o.s("tag_name") ?: throw IOException("sem versão")
                 val apk = o["assets"].arr()?.mapNotNull { it.obj() }
-                    ?.firstOrNull { it.s("name")?.endsWith(".apk") == true }?.s("browser_download_url") ?: return@use null
-                if (!newer(tag, BuildConfig.VERSION_NAME)) return@use null
-                Info(tag.trimStart('v'), o.s("body")?.trim() ?: "", apk)
+                    ?.firstOrNull { it.s("name")?.endsWith(".apk") == true }?.s("browser_download_url")
+                    ?: "https://github.com/${BuildConfig.UPDATE_REPO}/releases/download/$tag/Lume-Player.apk"
+                Triple(tag, o.s("body")?.trim() ?: "", apk)
             }
-        }.getOrNull()
+        }
+        // 2º caminho: a página "latest" do GitHub (não tem limite de consultas)
+        val found = api.getOrNull() ?: runCatching {
+            val noRedirect = Http.client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            noRedirect.newCall(Http.request("https://github.com/${BuildConfig.UPDATE_REPO}/releases/latest")).execute().use { r ->
+                val loc = r.header("Location") ?: throw IOException("GitHub respondeu ${r.code}")
+                val tag = loc.substringAfterLast("/tag/", "").ifBlank { throw IOException("sem versão") }
+                Triple(tag, "", "https://github.com/${BuildConfig.UPDATE_REPO}/releases/download/$tag/Lume-Player.apk")
+            }
+        }.onFailure { e ->
+            lastError = api.exceptionOrNull()?.message ?: e.message ?: "sem conexão"
+        }.getOrNull() ?: return@withContext null
+
+        val (tag, notes, apk) = found
+        if (!newer(tag, BuildConfig.VERSION_NAME)) null else Info(tag.trimStart('v'), notes, apk)
     }
 
     suspend fun download(ctx: Context, info: Info, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {

@@ -130,7 +130,7 @@ fun LumeApp() {
                         is Route.Search -> SearchScreen(lib, nav)
                         is Route.Settings -> SettingsScreen(
                             nav,
-                            onCheckUpdate = { scope.launch { update = Updater.check() ?: Updater.Info("", "", "") } },
+                            onCheckUpdate = { scope.launch { update = Updater.check() ?: Updater.Info("", Updater.lastError ?: "", "") } },
                             onLogout = {
                                 Prefs.logout(); Library.clear()
                                 stack.clear(); stack.add(Route.Home)
@@ -362,8 +362,10 @@ fun UpdateDialog(info: Updater.Info, onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (info.apkUrl.isEmpty()) {
-                T("Você já está na versão mais nova", 20, weight = FontWeight.SemiBold)
+                val failed = info.notes.isNotBlank()
+                T(if (failed) "Não consegui verificar agora" else "Você já está na versão mais nova", 20, weight = FontWeight.SemiBold)
                 T("Versão ${BuildConfig.VERSION_NAME}", 14, C.Muted)
+                if (failed) T("Motivo: ${info.notes}. Tente de novo em alguns minutos ou use o Downloader com o código 2592155.", 13, C.AmberLight, maxLines = 3)
                 Pill("Ok", onClose, primary = true, focusRequester = fr)
                 return@Column
             }
