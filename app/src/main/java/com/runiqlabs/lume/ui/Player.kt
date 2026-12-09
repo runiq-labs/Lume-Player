@@ -113,7 +113,8 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
     var bufferingSince by remember { mutableLongStateOf(0L) }
     var bufferHint by remember { mutableStateOf<String?>(null) }
     var resumeAt by remember { mutableLongStateOf(0L) }
-    var stuck by remember { mutableStateOf(false) }   // não conseguiu retomar do ponto: oferece opções   // último ponto bom (ou destino do avanço)
+    var stuck by remember { mutableStateOf(false) }
+    var stuckMsg by remember { mutableStateOf<String?>(null) }   // não conseguiu retomar do ponto: oferece opções   // último ponto bom (ou destino do avanço)
     var tracksTick by remember { mutableIntStateOf(0) }
     var subSize by remember { mutableIntStateOf(Prefs.subSize) }
     var subBg by remember { mutableStateOf(Prefs.subBg) }
@@ -200,6 +201,13 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
             override fun onPlayerError(error: PlaybackException) {
                 retries++
                 val cur = items[index]
+                // Lê a resposta do servidor e explica o motivo, sem reconectar à toa
+                val reason = explainError(error)
+                if (reason != null) {
+                    status = null; buffering = false
+                    stuckMsg = reason; stuck = true
+                    return
+                }
                 if (cur.kind == "live") {
                     // Canal caiu: tenta de novo sozinho e, se o HLS insistir em falhar, troca para TS
                     if (retries == 3 && !useTs) { useTs = true; return }
@@ -401,15 +409,15 @@ fun PlayerScreen(req: PlayRequest, onExit: () -> Unit, onOpen: (Route) -> Unit) 
                 Modifier.align(Alignment.Center).width(440.dp).clip(RoundedCornerShape(16.dp)).background(C.Surface).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                T("Não consegui continuar deste ponto", 18, weight = FontWeight.SemiBold)
+                T(if (stuckMsg != null) "O servidor da lista recusou" else "Não consegui continuar deste ponto", 18, weight = FontWeight.SemiBold)
                 T(
-                    if (resumeAt > 0) "O servidor da lista não está entregando o vídeo a partir de ${fmtTime(resumeAt)}. Isso costuma ser do servidor, não do app."
+                    stuckMsg ?: if (resumeAt > 0) "O servidor da lista não está entregando o vídeo a partir de ${fmtTime(resumeAt)}. Isso costuma ser do servidor, não do app."
                     else "O servidor da lista não está entregando este vídeo agora.",
-                    13, C.Muted, maxLines = 3,
+                    13, C.Muted, maxLines = 4,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Tentar de novo", onClick = { stuck = false; retries = 0; load(resumeAt) }, primary = true, focusRequester = fr)
-                    if (resumeAt > 0) Pill("Assistir do início", onClick = { stuck = false; retries = 0; resumeAt = 0; load(0) })
+                    Pill("Tentar de novo", onClick = { stuck = false; stuckMsg = null; retries = 0; load(if (live) 0 else resumeAt) }, primary = true, focusRequester = fr)
+                    if (resumeAt > 0 && !live) Pill("Assistir do início", onClick = { stuck = false; stuckMsg = null; retries = 0; resumeAt = 0; load(0) })
                     Pill("Voltar", onClick = onExit)
                 }
             }
@@ -673,5 +681,31 @@ private fun BoxScope.RecsPanel(recs: List<Rec>, open: (Route) -> Unit) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(recs, key = { _, r -> r.key }) { i, r -> RecCard(r, "recs", 104.dp, if (i == 0) first else null, open) }
         }
+    }
+}
+
+
+/** Código HTTP que o servidor da lista respondeu (se houver). */
+private fun httpCode(e: Throwable?): Int? {
+    var c = e
+    var guard = 0
+    while (c != null && guard++ < 8) {
+        if (c is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return c.responseCode
+        c = c.cause
+    }
+    return null
+}
+
+/** Explica em português por que o vídeo não tocou. null = erro passageiro, vale tentar de novo. */
+private fun explainError(e: PlaybackException): String? {
+    val acc = AccountState.info.value
+    if (acc?.expired == true) {
+        return "Sua lista venceu${acc.dateText?.let { " em $it" } ?: ""}. Renove com o fornecedor ou troque a lista em Ajustes."
+    }
+    return when (val code = httpCode(e)) {
+        401, 403 -> "O servidor recusou o vídeo (código $code). Normalmente é limite de telas: feche a lista em outro aparelho. Se continuar, a lista pode ter sido bloqueada."
+        404, 410 -> "Este vídeo não existe mais no servidor da lista. Tente outra versão ou outro filme."
+        429, 458, 509 -> "A lista está no limite de conexões agora (código $code). Feche em outro aparelho ou tente em alguns minutos."
+        else -> null
     }
 }

@@ -122,7 +122,11 @@ data class RawLive(
 )
 
 data class Account(val expires: Long?, val status: String?, val maxConnections: Int?) {
-    val daysLeft: Long? get() = expires?.let { (it - System.currentTimeMillis()) / 86_400_000L }
+    val daysLeft: Long? get() = expires?.let { Math.floorDiv(it - System.currentTimeMillis(), 86_400_000L) }
+    val expired: Boolean
+        get() = (daysLeft ?: 0) < 0 || status?.lowercase() in setOf("expired", "disabled", "banned")
+    val dateText: String?
+        get() = expires?.let { java.text.SimpleDateFormat("dd/MM", java.util.Locale("pt", "BR")).format(java.util.Date(it)) }
 }
 
 object AccountState {
@@ -213,6 +217,7 @@ object Library {
             val lib = withContext(Dispatchers.Default) { build() }
             seriesCache.clear()
             state.value = lib.copy(refreshing = false)
+            Prefs.lastRefresh = System.currentTimeMillis()
         } catch (e: Exception) {
             state.update {
                 it.copy(

@@ -89,7 +89,9 @@ fun LumeApp() {
             AccountState.info.value = null
             Library.loadCache()
             launch { AccountState.info.value = x.account() }
-            Library.refresh(x)
+            // Abre na hora com o que está salvo; só baixa a lista de novo a cada 12 horas
+            val old = System.currentTimeMillis() - Prefs.lastRefresh > 12 * 3_600_000L
+            if (!Library.state.value.ready || old) Library.refresh(x)
         }
     }
     fun switchTo(n: Int) {

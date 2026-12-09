@@ -53,6 +53,11 @@ object Prefs {
     var user: String get() = str(k("user")); set(v) = put(k("user"), v)
     var pass: String get() = str(k("pass")); set(v) = put(k("pass"), v)
 
+    /** Quando a lista desta conta foi baixada pela última vez (para não baixar toda vez que abre). */
+    var lastRefresh: Long
+        get() = sp.getLong(k("lastRefresh"), 0L)
+        set(v) = sp.edit().putLong(k("lastRefresh"), v).apply()
+
     fun serverOf(s: Int) = str(k("server", s))
     fun hasSlot(s: Int) = str(k("server", s)).isNotBlank() && str(k("user", s)).isNotBlank()
     fun saveCreds(s: Int, server: String, user: String, pass: String) {

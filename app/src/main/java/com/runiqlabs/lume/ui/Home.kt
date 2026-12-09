@@ -102,11 +102,19 @@ private fun TopBar(tab: Int, onTab: (Int) -> Unit, nav: Nav, tabFr: List<FocusRe
         if (lib.refreshing) {
             Spinner(14.dp); T("atualizando lista", 11, C.Dim)
         }
+        // Vencimento da lista, sempre à vista
         val acc by AccountState.info.collectAsState()
-        val days = acc?.daysLeft
-        if (days != null && days <= 7) {
-            Box(Modifier.clip(RoundedCornerShape(50)).background(C.Amber.copy(alpha = 0.18f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                T(if (days < 0) "Lista vencida" else if (days == 0L) "Lista vence hoje" else "Lista vence em $days dias", 12, C.AmberLight, FontWeight.SemiBold)
+        acc?.let { a ->
+            val days = a.daysLeft
+            val (label, fg, bg) = when {
+                a.expired -> Triple("Lista vencida${a.dateText?.let { " em $it" } ?: ""}", Color(0xFFFF8A80), Color(0x33E5484D))
+                days == null -> Triple("Lista sem vencimento", C.Muted, C.Surface2)
+                days == 0L -> Triple("Lista vence hoje", C.AmberLight, C.Amber.copy(alpha = 0.18f))
+                days <= 7 -> Triple("Lista vence em $days dia${if (days > 1) "s" else ""}", C.AmberLight, C.Amber.copy(alpha = 0.18f))
+                else -> Triple("Lista até ${a.dateText}", C.Muted, C.Surface2)
+            }
+            Box(Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                T(label, 12, fg, FontWeight.SemiBold)
             }
         }
         Pill("Buscar", onClick = { nav.go(Route.Search) }, icon = { SearchIcon(it, 14.dp) }, focusKey = "top:search")
